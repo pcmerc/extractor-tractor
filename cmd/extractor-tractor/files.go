@@ -1,0 +1,265 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"golang.org/x/term"
+
+	"github.com/pcmerc/extractor-tractor/internal/catalog"
+	"github.com/pcmerc/extractor-tractor/internal/engine"
+	"github.com/pcmerc/extractor-tractor/internal/media"
+)
+
+func cmdSeparate(ctx context.Context, args []string) error {
+	flags := newFlags("separate", "[options] FILE...", "Split songs into separate instrument tracks. Each song gets its own folder.")
+	out := flags.String("o", ".", "`folder` to create the song folders in")
+	modelID := flags.String("model", catalog.Default, "one of "+strings.Join(catalog.IDs(), ", "))
+	formatName := flags.String("format", "flac", "flac, wav or mp3")
+	force := flags.Bool("force", false, "replace tracks that exist already")
+	maxLength := flags.Duration("max-length", 30*time.Minute, "refuse longer recordings")
+	var backend backendOptions
+	backend.add(flags)
+	files, err := parse(flags, args)
+	if err != nil {
+		return err
+	}
+	if len(files) == 0 {
+		flags.Usage()
+		return errUsage
+	}
+	model, ok := catalog.Find(*modelID)
+	if !ok {
+		return fmt.Errorf("unknown model %q: use %s", *modelID, strings.Join(catalog.IDs(), ", "))
+	}
+	format, ok := media.FindFormat(*formatName)
+	if !ok {
+		return fmt.Errorf("unknown format %q: use flac, wav or mp3", *formatName)
+	}
+	separator, done, err := backend.open()
+	if err != nil {
+		return err
+	}
+	defer done()
+
+	failed := 0
+	for _, file := range files {
+		if err := separateOne(ctx, separator, file, *out, *force, engine.Request{Input: file, Model: model, Formats: []media.Format{format}, MaxDuration: *maxLength}); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			fmt.Fprintf(os.Stderr, "%s: %v\n", file, err)
+			failed++
+		}
+	}
+	if failed > 0 {
+		return fmt.Errorf("%d of %d songs failed", failed, len(files))
+	}
+	return nil
+}
+
+func separateOne(ctx context.Context, separator engine.Backend, file, out string, force bool, req engine.Request) error {
+	if info, err := os.Stat(file); err != nil {
+		return err
+	} else if !info.Mode().IsRegular() {
+		return errors.New("not a file")
+	}
+	base := filepath.Base(file)
+	folder := filepath.Join(out, strings.TrimSuffix(base, filepath.Ext(base))+" - stems")
+	if !force {
+		for _, stem := range req.Model.Stems {
+			path := filepath.Join(folder, stem+"."+req.Formats[0].Ext)
+			if _, err := os.Lstat(path); err == nil {
+				return fmt.Errorf("%s exists already; use -force to replace it", path)
+			}
+		}
+	}
+	if err := os.MkdirAll(folder, 0o755); err != nil {
+		return err
+	}
+	// Work next to the destination and move files in when all are complete, so
+	// that stopping half-way never leaves broken tracks.
+	partial, err := os.MkdirTemp(folder, ".partial-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(partial)
+	req.OutDir = partial
+
+	line := newStatusLine(base)
+	result, err := separator.Separate(ctx, req, line.progress)
+	line.clear()
+	if err != nil {
+		os.RemoveAll(partial)
+		os.Remove(folder) // only succeeds if it is empty
+		return err
+	}
+	for _, stem := range req.Model.Stems {
+		name := stem + "." + req.Formats[0].Ext
+		if err := os.Rename(filepath.Join(partial, name), filepath.Join(folder, name)); err != nil {
+			return err
+		}
+	}
+	fmt.Println(folder)
+	for _, stem := range req.Model.Stems {
+		i := slices.IndexFunc(result.Stems, func(s engine.Stem) bool { return s.Name == stem })
+		note := ""
+		if result.Stems[i].LevelDB < -35 {
+			note = "  (barely present; probably not in the song)"
+		}
+		fmt.Printf("  %s.%s%s\n", stem, req.Formats[0].Ext, note)
+	}
+	if result.BPM > 0 {
+		fmt.Printf("  about %.0f BPM\n", result.BPM)
+	}
+	return nil
+}
+
+// statusLine shows progress on one line of a terminal, and nothing elsewhere.
+type statusLine struct {
+	name     string
+	terminal bool
+	last     string
+}
+
+func newStatusLine(name string) *statusLine {
+	return &statusLine{name: name, terminal: term.IsTerminal(int(os.Stderr.Fd()))}
+}
+
+var stageNames = map[string]string{
+	engine.StageSending: "sending", engine.StageDecoding: "reading", engine.StageLoading: "loading the model",
+	engine.StageSeparating: "separating", engine.StageEncoding: "writing tracks", engine.StageReceiving: "receiving tracks",
+}
+
+func (s *statusLine) progress(p engine.Progress) {
+	if !s.terminal {
+		return
+	}
+	text := fmt.Sprintf("%s: %s", s.name, stageNames[p.Stage])
+	if p.Stage != engine.StageDecoding && p.Stage != engine.StageLoading {
+		text += fmt.Sprintf(" %3.0f%%", p.Fraction*100)
+	}
+	if text != s.last {
+		s.last = text
+		fmt.Fprintf(os.Stderr, "\r\x1b[K%s", text)
+	}
+}
+
+func (s *statusLine) clear() {
+	if s.terminal {
+		fmt.Fprint(os.Stderr, "\r\x1b[K")
+	}
+}
+
+func cmdMix(ctx context.Context, args []string) error {
+	flags := newFlags("mix", "[options] FOLDER", "Make one backing track from a folder that \"separate\" created.")
+	mute := flags.String("mute", "", "tracks to leave out, such as `guitar,vocals`")
+	only := flags.String("only", "", "use just these tracks, such as `drums,bass`")
+	speed := flags.Float64("speed", 1, "playing speed from 0.25 to 4; the pitch stays the same")
+	key := flags.Float64("key", 0, "key change in `semitones`, from -12 to 12")
+	out := flags.String("o", "", "output `file` (default: \"backing track.mp3\" in the folder)")
+	force := flags.Bool("force", false, "replace the output file if it exists")
+	rest, err := parse(flags, args)
+	if err != nil {
+		return err
+	}
+	if len(rest) != 1 {
+		flags.Usage()
+		return errUsage
+	}
+	switch {
+	case *mute != "" && *only != "":
+		return errors.New("use either -mute or -only")
+	case !(*speed >= 0.25 && *speed <= 4):
+		return errors.New("-speed must be between 0.25 and 4")
+	case !(*key >= -12 && *key <= 12):
+		return errors.New("-key must be between -12 and 12")
+	}
+
+	folder, err := filepath.Abs(rest[0])
+	if err != nil {
+		return err
+	}
+	found := map[string]string{}
+	for _, model := range catalog.Models {
+		for _, stem := range model.Stems {
+			for _, ext := range []string{"wav", "flac", "mp3"} {
+				path := filepath.Join(folder, stem+"."+ext)
+				if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() && found[stem] == "" {
+					found[stem] = path
+				}
+			}
+		}
+	}
+	if len(found) == 0 {
+		return fmt.Errorf("no separated tracks in %s", folder)
+	}
+	names := func(list string) ([]string, error) {
+		var names []string
+		for name := range strings.SplitSeq(list, ",") {
+			if name = strings.ToLower(strings.TrimSpace(name)); name == "" {
+				continue
+			}
+			if found[name] == "" {
+				return nil, fmt.Errorf("there is no %q track in %s", name, folder)
+			}
+			names = append(names, name)
+		}
+		return names, nil
+	}
+	muted, err := names(*mute)
+	if err != nil {
+		return err
+	}
+	kept, err := names(*only)
+	if err != nil {
+		return err
+	}
+	var stems []string
+	for name, path := range found {
+		if !slices.Contains(muted, name) && (len(kept) == 0 || slices.Contains(kept, name)) {
+			stems = append(stems, path)
+		}
+	}
+	slices.Sort(stems)
+
+	target := *out
+	if target == "" {
+		target = filepath.Join(folder, "backing track.mp3")
+	}
+	if target, err = filepath.Abs(target); err != nil {
+		return err
+	}
+	format, ok := media.FindFormat(strings.TrimPrefix(strings.ToLower(filepath.Ext(target)), "."))
+	if !ok {
+		return errors.New("the output file must end in .mp3, .flac or .wav")
+	}
+	if _, err := os.Lstat(target); err == nil && !*force {
+		return fmt.Errorf("%s exists already; use -force to replace it", target)
+	}
+	tools, err := media.Find()
+	if err != nil {
+		return err
+	}
+	// ffmpeg may write only to its own folder, not to the user's.
+	work, err := os.MkdirTemp(filepath.Dir(target), ".partial-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(work)
+	partial := filepath.Join(work, "mix."+format.Ext)
+	if err := tools.Mix(ctx, stems, partial, media.MixOptions{Speed: *speed, Semitones: *key, Format: format}); err != nil {
+		return err
+	}
+	if err := os.Rename(partial, target); err != nil {
+		return err
+	}
+	fmt.Println(target)
+	return nil
+}

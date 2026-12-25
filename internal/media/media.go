@@ -92,6 +92,13 @@ func inputFlags(format string) []string {
 	}
 }
 
+// common starts every ffmpeg command. One thread per step is plenty for audio;
+// by default ffmpeg would start more on machines with more processors and could
+// then run into the memory limit.
+func common() []string {
+	return []string{"-nostdin", "-v", "error", "-y", "-filter_threads", "1", "-filter_complex_threads", "1"}
+}
+
 // Decode turns an untrusted audio file into raw samples at dst, whose directory
 // is the only place ffmpeg can write. It returns the length of the recording.
 func (t Tools) Decode(ctx context.Context, src, dst string, maxDuration time.Duration) (time.Duration, error) {
@@ -105,8 +112,8 @@ func (t Tools) Decode(ctx context.Context, src, dst string, maxDuration time.Dur
 	spec := sandbox.Spec{
 		Path: t.ffmpeg, Dir: filepath.Dir(dst), ReadOnly: []string{src},
 		Timeout: 5 * time.Minute, MaxFileSize: size(limit) + 1<<20, MaxMemory: maxMemory,
-		Args: slices.Concat([]string{"-nostdin", "-v", "error", "-y"}, inputFlags(format), []string{
-			"-t", seconds(limit), "-i", src,
+		Args: slices.Concat(common(), inputFlags(format), []string{
+			"-threads", "1", "-t", seconds(limit), "-i", src,
 			"-map", "0:a:0", "-vn", "-sn", "-dn", "-map_metadata", "-1",
 			"-ac", strconv.Itoa(Channels), "-ar", strconv.Itoa(SampleRate), "-f", "f32le", dst,
 		}),
@@ -186,8 +193,8 @@ func (t Tools) Encode(ctx context.Context, src, dst string, format Format) error
 	_, err = sandbox.Run(ctx, sandbox.Spec{
 		Path: t.ffmpeg, Dir: filepath.Dir(dst), ReadOnly: []string{src},
 		Timeout: 10 * time.Minute, MaxFileSize: uint64(info.Size()) + 1<<20, MaxMemory: maxMemory,
-		Args: slices.Concat([]string{
-			"-nostdin", "-v", "error", "-y", "-protocol_whitelist", "file",
+		Args: slices.Concat(common(), []string{
+			"-protocol_whitelist", "file",
 			"-f", "f32le", "-ar", strconv.Itoa(SampleRate), "-ac", strconv.Itoa(Channels), "-i", src,
 			"-af", format.filter,
 		}, format.args, []string{dst}),
@@ -207,7 +214,7 @@ func (t Tools) Mix(ctx context.Context, stems []string, dst string, opts MixOpti
 	if len(stems) == 0 {
 		return errors.New("nothing left to mix: every stem is muted")
 	}
-	args := []string{"-nostdin", "-v", "error", "-y", "-protocol_whitelist", "file"}
+	args := append(common(), "-protocol_whitelist", "file")
 	var total int64
 	for _, stem := range stems {
 		format, err := sniffFile(stem)
@@ -219,7 +226,7 @@ func (t Tools) Mix(ctx context.Context, stems []string, dst string, opts MixOpti
 			return err
 		}
 		total += info.Size()
-		args = append(args, "-format_whitelist", format, "-codec_whitelist", allowedCodecs, "-f", format, "-i", stem)
+		args = append(args, "-format_whitelist", format, "-codec_whitelist", allowedCodecs, "-threads", "1", "-f", format, "-i", stem)
 	}
 	var graph bytes.Buffer
 	for i := range stems {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"math"
 	"os"
 	"os/exec"
@@ -211,6 +212,36 @@ func tone(samples []float32, freq float64) float64 {
 		re, im = re+v*cos, im+v*sin
 	}
 	return 2 * math.Hypot(re, im) / SampleRate
+}
+
+// Six decoders at once must fit into the memory limit.
+func TestMixSixStems(t *testing.T) {
+	tl, format := tools(t), mustFormat(t, "mp3")
+	raw := filepath.Join(t.TempDir(), "tone.f32")
+	if err := os.WriteFile(raw, make([]byte, 5*bytesPerSecond), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stems []string
+	for i := range 6 {
+		stem := filepath.Join(t.TempDir(), fmt.Sprintf("%d.flac", i))
+		if err := tl.Encode(context.Background(), raw, stem, mustFormat(t, "flac")); err != nil {
+			t.Fatal(err)
+		}
+		stems = append(stems, stem)
+	}
+	out := filepath.Join(t.TempDir(), "mix.mp3")
+	if err := tl.Mix(context.Background(), stems, out, MixOptions{Speed: 0.7, Semitones: -3, Format: format}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func mustFormat(t *testing.T, name string) Format {
+	t.Helper()
+	format, ok := FindFormat(name)
+	if !ok {
+		t.Fatalf("no format %s", name)
+	}
+	return format
 }
 
 func TestCancel(t *testing.T) {

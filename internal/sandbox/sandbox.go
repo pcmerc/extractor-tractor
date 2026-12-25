@@ -58,7 +58,12 @@ func Run(ctx context.Context, spec Spec) ([]byte, error) {
 	}
 	cmd.Dir = spec.Dir
 	// Nothing from our own environment, which may hold secrets.
-	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C", "HOME=" + spec.Dir, "TMPDIR=" + spec.Dir}
+	cmd.Env = []string{
+		"PATH=/usr/bin:/bin", "LANG=C", "HOME=" + spec.Dir, "TMPDIR=" + spec.Dir,
+		// glibc reserves 64 MB of addresses for each thread, unused, and that
+		// would count towards MaxMemory.
+		"MALLOC_ARENA_MAX=2",
+	}
 	cmd.WaitDelay = 2 * time.Second
 	KillGroupOnCancel(cmd)
 
