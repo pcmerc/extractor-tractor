@@ -1,0 +1,10 @@
+/dist/
+/data/
+/secrets/
+/extractor-tractor
+*.exe
+__pycache__/
+.pytest_cache/
+.venv/
+.env
+.DS_Store

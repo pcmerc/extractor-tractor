@@ -1,0 +1,236 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"time"
+
+	"github.com/pcmerc/extractor-tractor/internal/engine"
+)
+
+// States of a job.
+const (
+	Queued  = "queued"
+	Running = "running"
+	Done    = "done"
+	Failed  = "failed"
+)
+
+// MaxAttempts is how often a job is started before it counts as failed. A
+// second try covers a server restart; more would let a song that crashes the
+// server do so for ever.
+const MaxAttempts = 2
+
+// Job is one song that a user submitted.
+type Job struct {
+	ID         string
+	UserID     int64
+	Title      string // as given by the user; for display only
+	Model      string
+	State      string
+	Error      string // an engine error code
+	Result     engine.Result
+	CreatedAt  time.Time
+	FinishedAt time.Time
+	ExpiresAt  time.Time
+}
+
+// Quota limits what one user may do. Active and Stored also protect the server
+// as a whole, together with Queue.
+type Quota struct {
+	Active  int // queued or running, per user
+	Stored  int // kept, per user
+	Daily   int // started per day, per user
+	Queue   int // queued, for all users together
+	KeepFor time.Duration
+}
+
+// QuotaError says which limit was reached.
+type QuotaError struct{ Limit string }
+
+func (e *QuotaError) Error() string { return "quota reached: " + e.Limit }
+func (e *QuotaError) Unwrap() error { return ErrQuota }
+
+func (s *Store) day() int64 { return s.now().Unix() / 86400 }
+
+// CheckQuota reports whether the user could add a job now.
+func (s *Store) CheckQuota(ctx context.Context, userID int64, quota Quota) error {
+	return s.tx(ctx, func(tx *sql.Tx) error { return s.checkQuota(ctx, tx, userID, quota) })
+}
+
+func (s *Store) checkQuota(ctx context.Context, tx *sql.Tx, userID int64, quota Quota) error {
+	var active, stored, today, queue int
+	err := tx.QueryRowContext(ctx, `SELECT
+		(SELECT COUNT(*) FROM jobs WHERE user_id = ?1 AND state IN ('queued', 'running')),
+		(SELECT COUNT(*) FROM jobs WHERE user_id = ?1),
+		(SELECT COALESCE(SUM(count), 0) FROM usage WHERE user_id = ?1 AND day = ?2 AND kind = 'job'),
+		(SELECT COUNT(*) FROM jobs WHERE state = 'queued')`, userID, s.day()).Scan(&active, &stored, &today, &queue)
+	switch {
+	case err != nil:
+		return err
+	case active >= quota.Active:
+		return &QuotaError{"active"}
+	case stored >= quota.Stored:
+		return &QuotaError{"stored"}
+	case today >= quota.Daily:
+		return &QuotaError{"daily"}
+	case queue >= quota.Queue:
+		return &QuotaError{"queue"}
+	}
+	return nil
+}
+
+func (s *Store) count(ctx context.Context, tx *sql.Tx, userID int64, kind string) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO usage (user_id, day, kind, count) VALUES (?, ?, ?, 1)
+		ON CONFLICT DO UPDATE SET count = count + 1`, userID, s.day(), kind)
+	return err
+}
+
+// Use counts one use of a daily allowance, or fails when it is used up.
+func (s *Store) Use(ctx context.Context, userID int64, kind string, daily int) error {
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		var used int
+		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(count), 0) FROM usage WHERE user_id = ? AND day = ? AND kind = ?`,
+			userID, s.day(), kind).Scan(&used); err != nil {
+			return err
+		}
+		if used >= daily {
+			return &QuotaError{"daily"}
+		}
+		return s.count(ctx, tx, userID, kind)
+	})
+}
+
+// CreateJob queues a job, checking the quota in the same transaction.
+func (s *Store) CreateJob(ctx context.Context, id string, userID int64, title, model string, quota Quota) (Job, error) {
+	now := s.now()
+	job := Job{ID: id, UserID: userID, Title: title, Model: model, State: Queued, CreatedAt: now, ExpiresAt: now.Add(quota.KeepFor)}
+	return job, s.tx(ctx, func(tx *sql.Tx) error {
+		if err := s.checkQuota(ctx, tx, userID, quota); err != nil {
+			return err
+		}
+		if err := s.count(ctx, tx, userID, "job"); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO jobs (id, user_id, title, model, state, created_at, expires_at) VALUES (?, ?, ?, ?, 'queued', ?, ?)`,
+			id, userID, title, model, now.UnixMilli(), job.ExpiresAt.Unix())
+		return err
+	})
+}
+
+const jobColumns = `id, user_id, title, model, state, error, result, created_at, finished_at, expires_at`
+
+func scanJob(row interface{ Scan(...any) error }) (Job, error) {
+	var job Job
+	var result string
+	var created, expires int64
+	var finished sql.NullInt64
+	if err := row.Scan(&job.ID, &job.UserID, &job.Title, &job.Model, &job.State, &job.Error, &result, &created, &finished, &expires); err != nil {
+		return Job{}, notFound(err)
+	}
+	if result != "" {
+		if err := json.Unmarshal([]byte(result), &job.Result); err != nil {
+			return Job{}, err
+		}
+	}
+	job.CreatedAt, job.ExpiresAt = time.UnixMilli(created), time.Unix(expires, 0)
+	if finished.Valid {
+		job.FinishedAt = time.Unix(finished.Int64, 0)
+	}
+	return job, nil
+}
+
+// Job returns one of the user's own jobs.
+func (s *Store) Job(ctx context.Context, userID int64, id string) (Job, error) {
+	return scanJob(s.db.QueryRowContext(ctx, `SELECT `+jobColumns+` FROM jobs WHERE id = ? AND user_id = ?`, id, userID))
+}
+
+// Jobs lists the user's own jobs, newest first.
+func (s *Store) Jobs(ctx context.Context, userID int64) ([]Job, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+jobColumns+` FROM jobs WHERE user_id = ? ORDER BY created_at DESC, id`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	jobs := []Job{}
+	for rows.Next() {
+		job, err := scanJob(rows)
+		if err != nil {
+			return nil, err
+		}
+		jobs = append(jobs, job)
+	}
+	return jobs, rows.Err()
+}
+
+// Ahead counts the queued jobs that were submitted before this one.
+func (s *Store) Ahead(ctx context.Context, job Job) (int, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM jobs WHERE state = 'queued' AND created_at < ?`, job.CreatedAt.UnixMilli()).Scan(&n)
+	return n, err
+}
+
+// DeleteJob removes one of the user's own jobs.
+func (s *Store) DeleteJob(ctx context.Context, userID int64, id string) error {
+	return changed(s.db.ExecContext(ctx, `DELETE FROM jobs WHERE id = ? AND user_id = ?`, id, userID))
+}
+
+// NextJob marks a queued job as running and returns it, or ErrNotFound. Users
+// with fewer running jobs go first, so nobody can fill every slot while others
+// wait.
+func (s *Store) NextJob(ctx context.Context) (Job, error) {
+	return scanJob(s.db.QueryRowContext(ctx, `UPDATE jobs SET state = 'running', attempts = attempts + 1 WHERE id = (
+			SELECT id FROM jobs AS next WHERE state = 'queued'
+			ORDER BY (SELECT COUNT(*) FROM jobs WHERE user_id = next.user_id AND state = 'running'), created_at LIMIT 1
+		) RETURNING `+jobColumns))
+}
+
+// FinishJob records the outcome. The job may have been deleted meanwhile, which
+// gives ErrNotFound.
+func (s *Store) FinishJob(ctx context.Context, id string, result engine.Result, errorCode string) error {
+	state, encoded := Failed, ""
+	if errorCode == "" {
+		state = Done
+		data, err := json.Marshal(result)
+		if err != nil {
+			return err
+		}
+		encoded = string(data)
+	}
+	return changed(s.db.ExecContext(ctx, `UPDATE jobs SET state = ?, error = ?, result = ?, finished_at = ? WHERE id = ? AND state = 'running'`,
+		state, errorCode, encoded, s.now().Unix(), id))
+}
+
+// Requeue puts one interrupted job back, or fails it after too many attempts.
+func (s *Store) Requeue(ctx context.Context, id string) error {
+	return s.requeue(ctx, `id = ?`, id)
+}
+
+// RequeueAll does the same for every running job. It is for startup, when
+// nothing can actually be running.
+func (s *Store) RequeueAll(ctx context.Context) error { return s.requeue(ctx, `1`) }
+
+func (s *Store) requeue(ctx context.Context, where string, args ...any) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE jobs SET
+			state = CASE WHEN attempts >= ? THEN 'failed' ELSE 'queued' END,
+			error = CASE WHEN attempts >= ? THEN 'failed' ELSE '' END
+		WHERE state = 'running' AND `+where, append([]any{MaxAttempts, MaxAttempts}, args...)...)
+	return err
+}
+
+// Expire removes everything past its time and returns the IDs of removed jobs.
+func (s *Store) Expire(ctx context.Context) ([]string, error) {
+	now := s.now()
+	expired, err := ids(s.db.QueryContext(ctx, `DELETE FROM jobs WHERE expires_at < ? AND state != 'running' RETURNING id`, now.Unix()))
+	_, err1 := s.db.ExecContext(ctx, `DELETE FROM sessions WHERE seen_at < ? OR created_at < ?`, now.Add(-SessionIdle).Unix(), now.Add(-SessionMax).Unix())
+	_, err2 := s.db.ExecContext(ctx, `DELETE FROM invites WHERE expires_at < ?`, now.Add(-30*24*time.Hour).Unix())
+	_, err3 := s.db.ExecContext(ctx, `DELETE FROM usage WHERE day < ?`, s.day()-7)
+	return expired, errors.Join(err, err1, err2, err3)
+}
+
+// JobIDs lists every job, to find files that no longer belong to one.
+func (s *Store) JobIDs(ctx context.Context) ([]string, error) {
+	return ids(s.db.QueryContext(ctx, `SELECT id FROM jobs`))
+}

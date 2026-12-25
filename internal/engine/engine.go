@@ -1,0 +1,150 @@
+// Package engine separates songs into stems, either on this machine or on a
+// remote one. The command line and the web server both use it through Backend.
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math"
+	"time"
+
+	"github.com/pcmerc/extractor-tractor/internal/catalog"
+	"github.com/pcmerc/extractor-tractor/internal/media"
+)
+
+// Backend turns one audio file into stems.
+type Backend interface {
+	// Separate writes one file per stem and format into req.OutDir, named
+	// "<stem>.<ext>". Failures are of type *Error, or the context's error.
+	Separate(ctx context.Context, req Request, progress func(Progress)) (Result, error)
+	// Check reports whether the backend is ready to work.
+	Check(ctx context.Context) error
+}
+
+// Request is one song to separate.
+type Request struct {
+	Input       string // path of an untrusted audio file
+	OutDir      string // existing directory
+	Model       catalog.Model
+	Formats     []media.Format
+	MaxDuration time.Duration
+}
+
+// Progress is a step on the way. Fraction runs from 0 to 1 within a stage.
+type Progress struct {
+	Stage    string  `json:"stage"`
+	Fraction float64 `json:"fraction"`
+}
+
+// Stages, in order.
+const (
+	StageSending    = "sending" // remote backends only
+	StageDecoding   = "decoding"
+	StageLoading    = "loading"
+	StageSeparating = "separating"
+	StageEncoding   = "encoding"
+	StageReceiving  = "receiving" // remote backends only
+)
+
+// Result describes the separated song.
+type Result struct {
+	Seconds float64 `json:"seconds"`
+	Stems   []Stem  `json:"stems"`
+	// BPM and FirstBeat (in seconds) are zero when no clear pulse was found.
+	BPM       float64 `json:"bpm"`
+	FirstBeat float64 `json:"first_beat"`
+}
+
+// Stem describes one separated instrument.
+type Stem struct {
+	Name string `json:"name"`
+	// LevelDB is its loudness relative to the whole mix. Very low values mean
+	// that the instrument is probably not in the song.
+	LevelDB float64 `json:"level_db"`
+}
+
+// validate checks a result that came from another process or machine.
+func (r Result) validate(model catalog.Model) error {
+	finite := func(v, low, high float64) bool { return !math.IsNaN(v) && v >= low && v <= high }
+	if len(r.Stems) != len(model.Stems) {
+		return fmt.Errorf("got %d stems, want %d", len(r.Stems), len(model.Stems))
+	}
+	seen := map[string]bool{}
+	for _, stem := range r.Stems {
+		if !model.HasStem(stem.Name) || seen[stem.Name] || !finite(stem.LevelDB, -200, 200) {
+			return errors.New("unexpected stem in result")
+		}
+		seen[stem.Name] = true
+	}
+	if !finite(r.Seconds, 0, 86400) || !finite(r.BPM, 0, 1000) || !finite(r.FirstBeat, 0, 60) {
+		return errors.New("result out of range")
+	}
+	return nil
+}
+
+// Error is a failure with a stable code. The message is safe to show to anyone;
+// the cause may hold paths and tool output, and is for logs.
+type Error struct {
+	Code  string
+	Cause error
+}
+
+// Codes for Error.
+const (
+	CodeUnsupported = "unsupported"
+	CodeNoAudio     = "no_audio"
+	CodeTooLong     = "too_long"
+	CodeTooShort    = "too_short"
+	CodeMemory      = "out_of_memory"
+	CodeTimeout     = "timeout"
+	CodeNotReady    = "not_ready"
+	CodeBusy        = "busy"
+	CodeUnreachable = "unreachable"
+	CodeFailed      = "failed"
+)
+
+var messages = map[string]string{
+	CodeUnsupported: "That file type isn't supported. Use MP3, WAV, FLAC, M4A, OGG or AIFF.",
+	CodeNoAudio:     "No playable audio was found in that file. It may be damaged or protected.",
+	CodeTooLong:     "That recording is longer than this engine accepts.",
+	CodeTooShort:    "That recording is too short to separate.",
+	CodeMemory:      "The engine ran out of memory. Try a shorter recording.",
+	CodeTimeout:     "Separation took too long and was stopped.",
+	CodeNotReady:    "The separation engine isn't set up yet.",
+	CodeBusy:        "The separation engine is busy. Try again soon.",
+	CodeUnreachable: "The separation engine can't be reached.",
+	CodeFailed:      "Something went wrong while separating that recording.",
+}
+
+// Message returns text for users. Unknown codes get the general message.
+func Message(code string) string {
+	if message, ok := messages[code]; ok {
+		return message
+	}
+	return messages[CodeFailed]
+}
+
+func (e *Error) Error() string {
+	if e.Cause == nil {
+		return Message(e.Code)
+	}
+	return fmt.Sprintf("%s (%v)", Message(e.Code), e.Cause)
+}
+
+func (e *Error) Unwrap() error { return e.Cause }
+
+// Code returns the code for any error from a Backend.
+func Code(err error) string {
+	var known *Error
+	if errors.As(err, &known) {
+		if _, ok := messages[known.Code]; ok {
+			return known.Code
+		}
+	}
+	return CodeFailed
+}
+
+func fail(code string, format string, args ...any) error {
+	return &Error{Code: code, Cause: fmt.Errorf(format, args...)}
+}

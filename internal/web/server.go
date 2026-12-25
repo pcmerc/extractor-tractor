@@ -1,0 +1,393 @@
+// Package web is the browser application: accounts, uploads, jobs and the
+// practice player. It never looks inside an audio file; that is left to the
+// engine, which can run in a separate container or on another machine.
+package web
+
+import (
+	"context"
+	"embed"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log/slog"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/pcmerc/extractor-tractor/internal/catalog"
+	"github.com/pcmerc/extractor-tractor/internal/coach"
+	"github.com/pcmerc/extractor-tractor/internal/engine"
+	"github.com/pcmerc/extractor-tractor/internal/httpx"
+	"github.com/pcmerc/extractor-tractor/internal/store"
+)
+
+//go:embed static
+var static embed.FS
+
+// Registration modes.
+const (
+	RegistrationInvite = "invite" // new accounts need an invite code
+	RegistrationOpen   = "open"   // anyone can create an account
+	RegistrationClosed = "closed" // accounts are created on the command line
+)
+
+// Config holds what the operator can choose.
+type Config struct {
+	PublicURL      string // the address users type, such as https://stems.example.com
+	DataDir        string
+	Registration   string
+	TrustedProxies []netip.Prefix
+	MaxUpload      int64
+	MaxDuration    time.Duration
+	Quota          store.Quota
+	Parallel       int   // songs sent to the engine at once
+	MinFreeDisk    int64 // refuse uploads below this
+	Coach          *coach.Coach
+	CoachDaily     int // questions per user and day
+}
+
+// Server is the web application.
+type Server struct {
+	config  Config
+	store   *store.Store
+	engine  engine.Backend
+	host    string
+	secure  bool
+	dir     string // job files, one directory per job
+	handler http.Handler
+
+	perIP, signIn, signInUser, register *limiter
+	uploads, answers                    oneAtATime
+	wake                                chan struct{}
+
+	mu       sync.Mutex
+	running  map[string]context.CancelFunc
+	progress map[string]engine.Progress
+}
+
+// New prepares the application. Run must be called to process jobs.
+func New(config Config, db *store.Store, backend engine.Backend) (*Server, error) {
+	public, err := url.Parse(config.PublicURL)
+	if err != nil || public.Host == "" || strings.Trim(public.Path, "/") != "" {
+		return nil, fmt.Errorf("public address %q must look like https://stems.example.com", config.PublicURL)
+	}
+	// Plain http is refused for anything but this machine, because passwords
+	// and session cookies would cross the network readable.
+	if _, err := httpx.CheckURL(config.PublicURL, false); err != nil {
+		return nil, fmt.Errorf("public address: %w", err)
+	}
+	switch config.Registration {
+	case RegistrationInvite, RegistrationOpen, RegistrationClosed:
+	default:
+		return nil, fmt.Errorf("unknown registration mode %q", config.Registration)
+	}
+	dir := filepath.Join(config.DataDir, "jobs")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	s := &Server{
+		config: config, store: db, engine: backend, dir: dir,
+		host: public.Host, secure: public.Scheme == "https",
+		perIP:      newLimiter(120, 100*time.Millisecond),
+		signIn:     newLimiter(10, 20*time.Second),
+		signInUser: newLimiter(20, time.Minute),
+		register:   newLimiter(5, 10*time.Minute),
+		uploads:    oneAtATime{limit: 1},
+		answers:    oneAtATime{limit: 1},
+		wake:       make(chan struct{}, 1),
+		running:    map[string]context.CancelFunc{},
+		progress:   map[string]engine.Progress{},
+	}
+	assets, err := fs.Sub(static, "static")
+	if err != nil {
+		return nil, err
+	}
+	s.handler = s.routes(assets)
+	return s, nil
+}
+
+func (s *Server) routes(assets fs.FS) http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
+		http.ServeFileFS(w, r, assets, "index.html")
+	})
+	mux.HandleFunc("GET /assets/{path...}", func(w http.ResponseWriter, r *http.Request) {
+		path := "assets/" + r.PathValue("path")
+		if info, err := fs.Stat(assets, path); err != nil || info.IsDir() {
+			http.NotFound(w, r)
+			return
+		}
+		http.ServeFileFS(w, r, assets, path)
+	})
+
+	mux.HandleFunc("GET /api/session", s.getSession)
+	mux.HandleFunc("POST /api/register", s.postRegister)
+	mux.HandleFunc("POST /api/login", s.postLogin)
+	mux.HandleFunc("POST /api/logout", s.postLogout)
+	mux.HandleFunc("POST /api/account/password", s.signedIn(s.postPassword))
+	mux.HandleFunc("POST /api/account/delete", s.signedIn(s.postDeleteAccount))
+	mux.HandleFunc("GET /api/jobs", s.signedIn(s.getJobs))
+	mux.HandleFunc("POST /api/jobs", s.signedIn(s.postJob))
+	mux.HandleFunc("GET /api/jobs/{id}", s.signedIn(s.getJob))
+	mux.HandleFunc("DELETE /api/jobs/{id}", s.signedIn(s.deleteJob))
+	mux.HandleFunc("GET /api/jobs/{id}/stems/{file}", s.signedIn(s.getStem))
+	mux.HandleFunc("GET /api/jobs/{id}/archive", s.signedIn(s.getArchive))
+	mux.HandleFunc("POST /api/jobs/{id}/coach", s.signedIn(s.postCoach))
+
+	// Refuses requests that another site made a visitor's browser send.
+	protected := http.NewCrossOriginProtection()
+	if err := protected.AddTrustedOrigin(s.origin()); err != nil {
+		slog.Error("trusted origin", "error", err)
+	}
+	return s.guard(protected.Handler(mux))
+}
+
+func (s *Server) origin() string {
+	if s.secure {
+		return "https://" + s.host
+	}
+	return "http://" + s.host
+}
+
+// Everything the page needs comes from this server, so everything else is
+// forbidden. WebAssembly is needed for the pitch shifter.
+const contentPolicy = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; " +
+	"font-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
+
+// guard applies to every request.
+func (s *Server) guard(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/healthz" {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		header := w.Header()
+		header.Set("Content-Security-Policy", contentPolicy)
+		header.Set("X-Content-Type-Options", "nosniff")
+		header.Set("X-Frame-Options", "DENY")
+		header.Set("Referrer-Policy", "same-origin")
+		header.Set("Cross-Origin-Opener-Policy", "same-origin")
+		header.Set("Cross-Origin-Resource-Policy", "same-origin")
+		header.Set("Permissions-Policy", "camera=(), geolocation=(), microphone=(), payment=(), usb=()")
+		if s.secure {
+			header.Set("Strict-Transport-Security", "max-age=31536000")
+		}
+		// A page on another domain that resolves to this address must not work
+		// (DNS rebinding).
+		if !strings.EqualFold(r.Host, s.host) {
+			http.Error(w, "Unknown host. Open "+s.origin()+" instead.", http.StatusMisdirectedRequest)
+			return
+		}
+		if !s.perIP.allow(limitKey(clientIP(r, s.config.TrustedProxies))) {
+			tooMany(w, "Too many requests. Wait a moment.")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) { s.handler.ServeHTTP(w, r) }
+
+func tooMany(w http.ResponseWriter, message string) {
+	w.Header().Set("Retry-After", "30")
+	httpx.Error(w, http.StatusTooManyRequests, "too_many", message)
+}
+
+// internal logs the cause and tells the user only that something failed.
+func internal(w http.ResponseWriter, r *http.Request, err error) {
+	if r.Context().Err() == nil {
+		slog.Error("request failed", "method", r.Method, "route", r.Pattern, "error", err)
+	}
+	httpx.Error(w, http.StatusInternalServerError, "internal", "Something went wrong. Try again.")
+}
+
+// --- Background work -------------------------------------------------------
+
+// Run processes jobs until ctx ends, then stops them. Interrupted jobs start
+// again when the server comes back.
+func (s *Server) Run(ctx context.Context) error {
+	if err := s.store.RequeueAll(ctx); err != nil {
+		return err
+	}
+	s.sweep(ctx)
+	var wg sync.WaitGroup
+	for range max(s.config.Parallel, 1) {
+		wg.Go(func() { s.work(ctx) })
+	}
+	wg.Go(func() {
+		ticker := time.NewTicker(10 * time.Minute)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				s.sweep(ctx)
+			}
+		}
+	})
+	wg.Wait()
+	return nil
+}
+
+func (s *Server) notify() {
+	select {
+	case s.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (s *Server) work(ctx context.Context) {
+	ready := true
+	for ctx.Err() == nil {
+		// Leave jobs in the queue while the engine is away, rather than using up
+		// their attempts.
+		if err := s.engine.Check(ctx); err != nil {
+			if ready && ctx.Err() == nil {
+				slog.Error("engine is not ready; jobs will wait", "error", err)
+			}
+			ready = false
+			select {
+			case <-ctx.Done():
+			case <-time.After(10 * time.Second):
+			}
+			continue
+		}
+		if !ready {
+			slog.Info("engine is ready again")
+			ready = true
+		}
+		job, err := s.store.NextJob(ctx)
+		if err == nil {
+			s.notify() // there may be more for another worker
+			s.process(ctx, job)
+			continue
+		}
+		if !errors.Is(err, store.ErrNotFound) && ctx.Err() == nil {
+			slog.Error("fetch next job", "error", err)
+		}
+		select {
+		case <-ctx.Done():
+		case <-s.wake:
+		case <-time.After(5 * time.Second): // in case a wake-up was missed
+		}
+	}
+}
+
+func (s *Server) process(parent context.Context, job store.Job) {
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
+	s.mu.Lock()
+	s.running[job.ID] = cancel
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.running, job.ID)
+		delete(s.progress, job.ID)
+		s.mu.Unlock()
+	}()
+
+	start := time.Now()
+	result, err := s.separate(ctx, job)
+	if parent.Err() != nil {
+		// Shutting down. RequeueAll picks this job up at the next start.
+		return
+	}
+	code := ""
+	if err != nil {
+		if code = engine.Code(err); ctx.Err() == nil {
+			slog.Error("job failed", "job", job.ID, "code", code, "error", err)
+		}
+	}
+	// An engine that is down or full says nothing about the song: try again.
+	if code == engine.CodeUnreachable || code == engine.CodeBusy {
+		if err := s.store.Requeue(parent, job.ID); err != nil {
+			slog.Error("requeue job", "job", job.ID, "error", err)
+		}
+		select {
+		case <-parent.Done():
+		case <-time.After(10 * time.Second):
+		}
+		return
+	}
+	switch err := s.store.FinishJob(parent, job.ID, result, code); {
+	case errors.Is(err, store.ErrNotFound):
+		s.removeFiles(job.ID) // deleted while it was running
+		return
+	case err != nil:
+		slog.Error("record job", "job", job.ID, "error", err)
+		return
+	}
+	// The original upload has served its purpose.
+	os.Remove(filepath.Join(s.dir, job.ID, "input"))
+	slog.Info("job finished", "job", job.ID, "ok", code == "", "took", time.Since(start).Round(time.Second))
+}
+
+func (s *Server) separate(ctx context.Context, job store.Job) (engine.Result, error) {
+	model, ok := catalog.Find(job.Model)
+	if !ok {
+		return engine.Result{}, &engine.Error{Code: engine.CodeFailed, Cause: fmt.Errorf("unknown model %q", job.Model)}
+	}
+	return s.engine.Separate(ctx, engine.Request{
+		Input: filepath.Join(s.dir, job.ID, "input"), OutDir: filepath.Join(s.dir, job.ID),
+		Model: model, Formats: stemFormats, MaxDuration: s.config.MaxDuration,
+	}, func(p engine.Progress) {
+		s.mu.Lock()
+		s.progress[job.ID] = p
+		s.mu.Unlock()
+	})
+}
+
+// removeFiles deletes everything stored for a job, stopping it first.
+func (s *Server) removeFiles(id string) {
+	s.mu.Lock()
+	cancel := s.running[id]
+	s.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if err := os.RemoveAll(filepath.Join(s.dir, filepath.Base(id))); err != nil {
+		slog.Error("remove job files", "job", id, "error", err)
+	}
+}
+
+// sweep enforces the retention period and clears out files without a job.
+func (s *Server) sweep(ctx context.Context) {
+	expired, err := s.store.Expire(ctx)
+	if err != nil {
+		slog.Error("expire", "error", err)
+	}
+	for _, id := range expired {
+		s.removeFiles(id)
+	}
+	entries, err := os.ReadDir(s.dir)
+	if err != nil {
+		slog.Error("sweep", "error", err)
+		return
+	}
+	// List the files first: a job created in between is then simply not seen.
+	known, err := s.store.JobIDs(ctx)
+	if err != nil {
+		slog.Error("sweep", "error", err)
+		return
+	}
+	keep := make(map[string]bool, len(known))
+	for _, id := range known {
+		keep[id] = true
+	}
+	for _, entry := range entries {
+		// Uploads have files before they have a job, so leave recent ones.
+		if info, err := entry.Info(); err == nil && !keep[entry.Name()] && time.Since(info.ModTime()) > time.Hour {
+			slog.Info("removing leftover files", "name", entry.Name())
+			os.RemoveAll(filepath.Join(s.dir, entry.Name()))
+		}
+	}
+	if len(expired) > 0 {
+		slog.Info("expired jobs removed", "count", len(expired))
+	}
+}

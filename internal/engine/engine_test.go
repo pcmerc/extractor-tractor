@@ -1,0 +1,217 @@
+package engine_test
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/pcmerc/extractor-tractor/internal/catalog"
+	"github.com/pcmerc/extractor-tractor/internal/engine"
+	"github.com/pcmerc/extractor-tractor/internal/enginetest"
+	"github.com/pcmerc/extractor-tractor/internal/media"
+)
+
+func TestMain(m *testing.M) { enginetest.Main(m) }
+
+const token = "0123456789abcdef0123456789abcdef"
+
+func request(t *testing.T, input string) engine.Request {
+	model, _ := catalog.Find(catalog.Default)
+	flac, _ := media.FindFormat("flac")
+	mp3, _ := media.FindFormat("mp3")
+	return engine.Request{Input: input, OutDir: t.TempDir(), Model: model, Formats: []media.Format{flac, mp3}, MaxDuration: time.Minute}
+}
+
+func serve(t *testing.T, backend engine.Backend, limits engine.ServerLimits) (*httptest.Server, string) {
+	t.Helper()
+	dir := t.TempDir()
+	if limits.MaxUpload == 0 {
+		limits.MaxUpload = 10 << 20
+	}
+	if limits.MaxJobs == 0 {
+		limits.MaxJobs = 2
+	}
+	if limits.Abandoned == 0 {
+		limits.Abandoned = time.Minute
+	}
+	limits.MaxDuration = time.Minute
+	server, err := engine.NewServer(backend, token, dir, limits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	web := httptest.NewServer(server.Handler())
+	t.Cleanup(func() { web.Close(); server.Close() })
+	return web, dir
+}
+
+// Both kinds of backend must behave the same.
+func backends(t *testing.T, mode string) map[string]engine.Backend {
+	t.Helper()
+	local := enginetest.New(t, mode)
+	web, _ := serve(t, local, engine.ServerLimits{})
+	remote, err := engine.NewRemote(web.URL, token, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return map[string]engine.Backend{"local": local, "remote": remote}
+}
+
+func TestSeparate(t *testing.T) {
+	for name, backend := range backends(t, enginetest.Works) {
+		t.Run(name, func(t *testing.T) {
+			req := request(t, enginetest.Song(t, "mp3"))
+			var stages []string
+			result, err := backend.Separate(t.Context(), req, func(p engine.Progress) {
+				if len(stages) == 0 || stages[len(stages)-1] != p.Stage {
+					stages = append(stages, p.Stage)
+				}
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.BPM != 120 || result.FirstBeat != 0.25 || len(result.Stems) != 6 || result.Seconds < 2.9 {
+				t.Errorf("unexpected result %+v", result)
+			}
+			entries, _ := os.ReadDir(req.OutDir)
+			if len(entries) != 12 {
+				t.Errorf("got %d files, want 12", len(entries))
+			}
+			for _, entry := range entries {
+				if info, _ := entry.Info(); info.Size() < 1000 {
+					t.Errorf("%s is only %d bytes", entry.Name(), info.Size())
+				}
+			}
+			if len(stages) < 3 {
+				t.Errorf("too little progress: %v", stages)
+			}
+		})
+	}
+}
+
+func TestFailures(t *testing.T) {
+	junk := filepath.Join(t.TempDir(), "junk.mp3")
+	os.WriteFile(junk, []byte("this is not music, sorry"), 0o600)
+	song := enginetest.Song(t, "wav")
+	for _, c := range []struct{ mode, input, want string }{
+		{enginetest.Works, junk, engine.CodeUnsupported},
+		{enginetest.Fails, song, engine.CodeFailed},
+		{enginetest.OOM, song, engine.CodeMemory},
+		{enginetest.Lies, song, engine.CodeFailed},
+	} {
+		for name, backend := range backends(t, c.mode) {
+			_, err := backend.Separate(t.Context(), request(t, c.input), func(engine.Progress) {})
+			if engine.Code(err) != c.want || err == nil {
+				t.Errorf("%s %s: got %v, want %s", c.mode, name, err, c.want)
+			}
+			if strings.Contains(engine.Message(engine.Code(err)), "secret") {
+				t.Error("internal detail in user message")
+			}
+		}
+	}
+}
+
+func TestCancel(t *testing.T) {
+	for name, backend := range backends(t, enginetest.Hangs) {
+		ctx, cancel := context.WithCancel(t.Context())
+		start := time.Now()
+		_, err := backend.Separate(ctx, request(t, enginetest.Song(t, "wav")), func(p engine.Progress) {
+			if p.Stage == engine.StageSeparating {
+				cancel()
+			}
+		})
+		cancel()
+		if !errors.Is(err, context.Canceled) || time.Since(start) > 15*time.Second {
+			t.Errorf("%s: got %v after %v", name, err, time.Since(start))
+		}
+	}
+}
+
+func TestServerNeedsToken(t *testing.T) {
+	web, _ := serve(t, enginetest.New(t, enginetest.Works), engine.ServerLimits{})
+	for _, header := range []string{"", "Bearer ", "Bearer wrong", token, "Basic " + token} {
+		for _, target := range []string{"GET /v1/health", "POST /v1/jobs?model=6stem&formats=flac", "GET /v1/jobs/x", "GET /other"} {
+			method, path, _ := strings.Cut(target, " ")
+			req, _ := http.NewRequest(method, web.URL+path, nil)
+			req.Header.Set("Authorization", header)
+			response, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			response.Body.Close()
+			if response.StatusCode != http.StatusUnauthorized {
+				t.Errorf("%s with %q: got %d", target, header, response.StatusCode)
+			}
+		}
+	}
+	if _, err := engine.NewServer(nil, "short", t.TempDir(), engine.ServerLimits{}); err == nil {
+		t.Error("short token accepted")
+	}
+}
+
+func post(t *testing.T, url, body string) *http.Response {
+	t.Helper()
+	req, _ := http.NewRequest("POST", url, strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+token)
+	response, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	return response
+}
+
+func TestServerLimitsAndCleanup(t *testing.T) {
+	song, _ := os.ReadFile(enginetest.Song(t, "wav"))
+	web, dir := serve(t, enginetest.New(t, enginetest.Hangs), engine.ServerLimits{MaxUpload: 1 << 20, MaxJobs: 2, Abandoned: 400 * time.Millisecond})
+	url := web.URL + "/v1/jobs?model=6stem&formats=flac"
+
+	if got := post(t, url, strings.Repeat("x", 2<<20)).StatusCode; got != http.StatusRequestEntityTooLarge {
+		t.Errorf("large upload: got %d", got)
+	}
+	for _, query := range []string{"model=../x&formats=flac", "model=6stem&formats=exe", "model=6stem"} {
+		if got := post(t, web.URL+"/v1/jobs?"+query, "x").StatusCode; got != http.StatusBadRequest {
+			t.Errorf("%s: got %d", query, got)
+		}
+	}
+	var codes []int
+	for range 3 {
+		codes = append(codes, post(t, url, string(song)).StatusCode)
+	}
+	if codes[0] != 201 || codes[1] != 201 || codes[2] != 429 {
+		t.Errorf("got %v, want the third refused", codes)
+	}
+	// Nobody asks about those jobs again, so everything should disappear.
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		left, _ := filepath.Glob(filepath.Join(dir, "*", "*"))
+		if len(left) == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("files left behind: %v", left)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func TestRemoteDoesNotFollowRedirects(t *testing.T) {
+	leaked := false
+	thief := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { leaked = true }))
+	defer thief.Close()
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body)
+		http.Redirect(w, r, thief.URL, http.StatusTemporaryRedirect)
+	}))
+	defer front.Close()
+	remote, _ := engine.NewRemote(front.URL, token, false)
+	if err := remote.Check(t.Context()); err == nil || leaked {
+		t.Errorf("err=%v leaked=%v", err, leaked)
+	}
+}

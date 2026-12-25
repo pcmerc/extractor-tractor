@@ -1,0 +1,325 @@
+// Package store keeps accounts, sessions and jobs in a SQLite database.
+//
+// Every query about a job takes the ID of the user asking, so that one user can
+// never reach another's job by guessing or reusing an ID.
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/pcmerc/extractor-tractor/internal/auth"
+	"modernc.org/sqlite"
+	sqlitelib "modernc.org/sqlite/lib"
+)
+
+var (
+	ErrNotFound = errors.New("not found")
+	ErrTaken    = errors.New("username is taken")
+	ErrInvite   = errors.New("invite is invalid, expired or used")
+	ErrQuota    = errors.New("quota reached")
+)
+
+// Store is safe for concurrent use, also by several processes: the command line
+// tools for users and invites work while the server runs.
+type Store struct {
+	db  *sql.DB
+	now func() time.Time
+}
+
+const schema = `
+CREATE TABLE IF NOT EXISTS users (
+	id         INTEGER PRIMARY KEY,
+	username   TEXT NOT NULL UNIQUE COLLATE NOCASE,
+	password   TEXT NOT NULL,
+	disabled   INTEGER NOT NULL DEFAULT 0,
+	created_at INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS sessions (
+	hash       BLOB PRIMARY KEY,
+	user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	created_at INTEGER NOT NULL,
+	seen_at    INTEGER NOT NULL
+) STRICT, WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id);
+
+CREATE TABLE IF NOT EXISTS invites (
+	hash       BLOB PRIMARY KEY,
+	note       TEXT NOT NULL,
+	created_at INTEGER NOT NULL,
+	expires_at INTEGER NOT NULL,
+	used_by    INTEGER REFERENCES users(id) ON DELETE SET NULL,
+	used_at    INTEGER
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS jobs (
+	id          TEXT PRIMARY KEY,
+	user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	title       TEXT NOT NULL,
+	model       TEXT NOT NULL,
+	state       TEXT NOT NULL CHECK (state IN ('queued', 'running', 'done', 'failed')),
+	error       TEXT NOT NULL DEFAULT '',
+	attempts    INTEGER NOT NULL DEFAULT 0,
+	result      TEXT NOT NULL DEFAULT '',
+	created_at  INTEGER NOT NULL,
+	finished_at INTEGER,
+	expires_at  INTEGER NOT NULL
+) STRICT, WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS jobs_user ON jobs(user_id, created_at);
+CREATE INDEX IF NOT EXISTS jobs_state ON jobs(state, created_at);
+
+-- What each user has done today. Kept apart from jobs so that deleting a job
+-- does not give its quota back.
+CREATE TABLE IF NOT EXISTS usage (
+	user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	day     INTEGER NOT NULL,
+	kind    TEXT NOT NULL,
+	count   INTEGER NOT NULL,
+	PRIMARY KEY (user_id, day, kind)
+) STRICT, WITHOUT ROWID;
+`
+
+// Open opens or creates the database in dir.
+func Open(ctx context.Context, dir string) (*Store, error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	path := filepath.Join(dir, "extractor.db")
+	// Create the file ourselves: SQLite would make it readable by others.
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	file.Close()
+	dsn := "file:" + path + "?_txlock=immediate&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)" +
+		"&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(1)&_pragma=secure_delete(1)&_pragma=trusted_schema(0)"
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(8)
+	if _, err := db.ExecContext(ctx, schema); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("open database: %w", err)
+	}
+	return &Store{db: db, now: time.Now}, nil
+}
+
+// Close closes the database.
+func (s *Store) Close() error { return s.db.Close() }
+
+func (s *Store) tx(ctx context.Context, do func(*sql.Tx) error) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := do(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func notFound(err error) error {
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	return err
+}
+
+// changed turns "no row matched" into ErrNotFound.
+func changed(result sql.Result, err error) error {
+	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); err != nil || n > 0 {
+		return err
+	}
+	return ErrNotFound
+}
+
+func isDuplicate(err error) bool {
+	var known *sqlite.Error
+	return errors.As(err, &known) && known.Code() == sqlitelib.SQLITE_CONSTRAINT_UNIQUE
+}
+
+// --- Users ---------------------------------------------------------------
+
+// User is an account.
+type User struct {
+	ID        int64
+	Username  string
+	Password  string // encoded hash
+	Disabled  bool
+	CreatedAt time.Time
+}
+
+// CreateUser adds an account. With a non-empty invite, the invite is used up in
+// the same transaction, so that it can never create two accounts.
+func (s *Store) CreateUser(ctx context.Context, username, passwordHash, invite string) (User, error) {
+	now := s.now()
+	user := User{Username: username, Password: passwordHash, CreatedAt: now}
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		result, err := tx.ExecContext(ctx, `INSERT INTO users (username, password, created_at) VALUES (?, ?, ?)`, username, passwordHash, now.Unix())
+		if isDuplicate(err) {
+			return ErrTaken
+		}
+		if err != nil {
+			return err
+		}
+		if user.ID, err = result.LastInsertId(); err != nil || invite == "" {
+			return err
+		}
+		err = changed(tx.ExecContext(ctx, `UPDATE invites SET used_by = ?, used_at = ? WHERE hash = ? AND used_at IS NULL AND expires_at > ?`,
+			user.ID, now.Unix(), auth.HashSecret(invite), now.Unix()))
+		if errors.Is(err, ErrNotFound) {
+			return ErrInvite
+		}
+		return err
+	})
+	return user, err
+}
+
+func scanUser(row interface{ Scan(...any) error }) (User, error) {
+	var user User
+	var created int64
+	err := row.Scan(&user.ID, &user.Username, &user.Password, &user.Disabled, &created)
+	user.CreatedAt = time.Unix(created, 0)
+	return user, notFound(err)
+}
+
+const userColumns = `users.id, users.username, users.password, users.disabled, users.created_at`
+
+// UserByName finds an account, ignoring letter case.
+func (s *Store) UserByName(ctx context.Context, username string) (User, error) {
+	return scanUser(s.db.QueryRowContext(ctx, `SELECT `+userColumns+` FROM users WHERE username = ?`, username))
+}
+
+// Users lists all accounts.
+func (s *Store) Users(ctx context.Context) ([]User, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+userColumns+` FROM users ORDER BY username`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var users []User
+	for rows.Next() {
+		user, err := scanUser(rows)
+		if err != nil {
+			return nil, err
+		}
+		users = append(users, user)
+	}
+	return users, rows.Err()
+}
+
+// SetPassword changes a password and ends every session except keep, which may
+// be empty.
+func (s *Store) SetPassword(ctx context.Context, userID int64, passwordHash, keep string) error {
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		if err := changed(tx.ExecContext(ctx, `UPDATE users SET password = ? WHERE id = ?`, passwordHash, userID)); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = ? AND hash != ?`, userID, auth.HashSecret(keep))
+		return err
+	})
+}
+
+// SetDisabled blocks or unblocks an account. Blocking ends its sessions.
+func (s *Store) SetDisabled(ctx context.Context, userID int64, disabled bool) error {
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		if err := changed(tx.ExecContext(ctx, `UPDATE users SET disabled = ? WHERE id = ?`, disabled, userID)); err != nil || !disabled {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = ?`, userID)
+		return err
+	})
+}
+
+// DeleteUser removes an account and everything recorded about it. The caller
+// removes the files of the jobs whose IDs are returned.
+func (s *Store) DeleteUser(ctx context.Context, userID int64) (jobs []string, err error) {
+	err = s.tx(ctx, func(tx *sql.Tx) error {
+		if jobs, err = ids(tx.QueryContext(ctx, `SELECT id FROM jobs WHERE user_id = ?`, userID)); err != nil {
+			return err
+		}
+		return changed(tx.ExecContext(ctx, `DELETE FROM users WHERE id = ?`, userID))
+	})
+	return jobs, err
+}
+
+func ids(rows *sql.Rows, err error) ([]string, error) {
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var list []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		list = append(list, id)
+	}
+	return list, rows.Err()
+}
+
+// --- Sessions ------------------------------------------------------------
+
+// Sessions end after this long without use, and after this long in any case.
+const (
+	SessionIdle = 7 * 24 * time.Hour
+	SessionMax  = 30 * 24 * time.Hour
+)
+
+// CreateSession starts a session and returns its secret.
+func (s *Store) CreateSession(ctx context.Context, userID int64) (string, error) {
+	secret, now := auth.NewSecret(), s.now().Unix()
+	_, err := s.db.ExecContext(ctx, `INSERT INTO sessions (hash, user_id, created_at, seen_at) VALUES (?, ?, ?, ?)`,
+		auth.HashSecret(secret), userID, now, now)
+	return secret, err
+}
+
+// SessionUser returns the user of a live session.
+func (s *Store) SessionUser(ctx context.Context, secret string) (User, error) {
+	now, hash := s.now(), auth.HashSecret(secret)
+	user, err := scanUser(s.db.QueryRowContext(ctx, `SELECT `+userColumns+` FROM sessions JOIN users ON users.id = sessions.user_id
+		WHERE sessions.hash = ? AND sessions.seen_at > ? AND sessions.created_at > ? AND NOT users.disabled`,
+		hash, now.Add(-SessionIdle).Unix(), now.Add(-SessionMax).Unix()))
+	if err != nil {
+		return User{}, err
+	}
+	// Once an hour is enough, and avoids a write for every request.
+	_, err = s.db.ExecContext(ctx, `UPDATE sessions SET seen_at = ? WHERE hash = ? AND seen_at < ?`, now.Unix(), hash, now.Add(-time.Hour).Unix())
+	return user, err
+}
+
+// DeleteSession ends a session.
+func (s *Store) DeleteSession(ctx context.Context, secret string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM sessions WHERE hash = ?`, auth.HashSecret(secret))
+	return err
+}
+
+// --- Invites -------------------------------------------------------------
+
+// CreateInvite returns a new single-use invite code.
+func (s *Store) CreateInvite(ctx context.Context, note string, valid time.Duration) (string, error) {
+	code, now := auth.NewSecret(), s.now()
+	_, err := s.db.ExecContext(ctx, `INSERT INTO invites (hash, note, created_at, expires_at) VALUES (?, ?, ?, ?)`,
+		auth.HashSecret(code), note, now.Unix(), now.Add(valid).Unix())
+	return code, err
+}
+
+// InviteValid reports whether an invite could be used now.
+func (s *Store) InviteValid(ctx context.Context, code string) (bool, error) {
+	var ok bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM invites WHERE hash = ? AND used_at IS NULL AND expires_at > ?)`,
+		auth.HashSecret(code), s.now().Unix()).Scan(&ok)
+	return ok, err
+}

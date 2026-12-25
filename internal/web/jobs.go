@@ -1,0 +1,423 @@
+package web
+
+import (
+	"archive/zip"
+	"bytes"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"mime"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/pcmerc/extractor-tractor/internal/catalog"
+	"github.com/pcmerc/extractor-tractor/internal/coach"
+	"github.com/pcmerc/extractor-tractor/internal/engine"
+	"github.com/pcmerc/extractor-tractor/internal/httpx"
+	"github.com/pcmerc/extractor-tractor/internal/media"
+	"github.com/pcmerc/extractor-tractor/internal/store"
+)
+
+// Every stem is kept as FLAC, for downloads, and as MP3, which loads quickly in
+// the player.
+var stemFormats = func() []media.Format {
+	flac, _ := media.FindFormat("flac")
+	mp3, _ := media.FindFormat("mp3")
+	return []media.Format{flac, mp3}
+}()
+
+type jobView struct {
+	ID        string        `json:"id"`
+	Title     string        `json:"title"`
+	Model     string        `json:"model"`
+	State     string        `json:"state"`
+	Error     string        `json:"error,omitempty"`
+	Stage     string        `json:"stage,omitempty"`
+	Fraction  float64       `json:"fraction"`
+	Ahead     int           `json:"ahead"`
+	Created   time.Time     `json:"created"`
+	Expires   time.Time     `json:"expires"`
+	Seconds   float64       `json:"seconds"`
+	BPM       float64       `json:"bpm"`
+	FirstBeat float64       `json:"first_beat"`
+	Stems     []engine.Stem `json:"stems"`
+}
+
+func (s *Server) view(r *http.Request, job store.Job) (jobView, error) {
+	view := jobView{
+		ID: job.ID, Title: job.Title, Model: job.Model, State: job.State, Created: job.CreatedAt, Expires: job.ExpiresAt,
+		Seconds: job.Result.Seconds, BPM: job.Result.BPM, FirstBeat: job.Result.FirstBeat, Stems: job.Result.Stems,
+	}
+	switch job.State {
+	case store.Failed:
+		view.Error = engine.Message(job.Error)
+	case store.Running:
+		s.mu.Lock()
+		progress := s.progress[job.ID]
+		s.mu.Unlock()
+		view.Stage, view.Fraction = progress.Stage, progress.Fraction
+	case store.Queued:
+		ahead, err := s.store.Ahead(r.Context(), job)
+		if err != nil {
+			return view, err
+		}
+		view.Ahead = ahead
+	}
+	return view, nil
+}
+
+func (s *Server) getJobs(w http.ResponseWriter, r *http.Request, user store.User) {
+	jobs, err := s.store.Jobs(r.Context(), user.ID)
+	if err != nil {
+		internal(w, r, err)
+		return
+	}
+	views := make([]jobView, len(jobs))
+	for i, job := range jobs {
+		if views[i], err = s.view(r, job); err != nil {
+			internal(w, r, err)
+			return
+		}
+	}
+	httpx.JSON(w, http.StatusOK, views)
+}
+
+// find loads the user's own job. Someone else's job looks like none at all.
+func (s *Server) find(w http.ResponseWriter, r *http.Request, user store.User) (store.Job, bool) {
+	job, err := s.store.Job(r.Context(), user.ID, r.PathValue("id"))
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		httpx.Error(w, http.StatusNotFound, "not_found", "That song is not here. It may have expired.")
+	case err != nil:
+		internal(w, r, err)
+	}
+	return job, err == nil
+}
+
+func (s *Server) getJob(w http.ResponseWriter, r *http.Request, user store.User) {
+	job, ok := s.find(w, r, user)
+	if !ok {
+		return
+	}
+	view, err := s.view(r, job)
+	if err != nil {
+		internal(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, view)
+}
+
+func (s *Server) deleteJob(w http.ResponseWriter, r *http.Request, user store.User) {
+	job, ok := s.find(w, r, user)
+	if !ok {
+		return
+	}
+	if err := s.store.DeleteJob(r.Context(), user.ID, job.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
+		internal(w, r, err)
+		return
+	}
+	s.removeFiles(job.ID)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// cleanTitle turns a file name into a title that is safe to show and log. It is
+// never used as a path on this server.
+func cleanTitle(name string) string {
+	name = strings.ToValidUTF8(name, "")
+	if i := strings.LastIndexAny(name, `/\`); i >= 0 {
+		name = name[i+1:]
+	}
+	if ext := filepath.Ext(name); len(ext) > 1 && len(ext) <= 5 {
+		name = strings.TrimSuffix(name, ext)
+	}
+	// Control and formatting characters can hide or reverse text.
+	name = strings.Join(strings.FieldsFunc(name, func(r rune) bool {
+		return unicode.IsSpace(r) || unicode.In(r, unicode.Cc, unicode.Cf, unicode.Co, unicode.Zl, unicode.Zp)
+	}), " ")
+	if runes := []rune(name); len(runes) > 120 {
+		name = strings.TrimSpace(string(runes[:120]))
+	}
+	if name == "" {
+		return "Untitled"
+	}
+	return name
+}
+
+// fileName makes a title usable as a file name on the user's computer.
+func fileName(title string) string {
+	name := strings.Map(func(r rune) rune {
+		if strings.ContainsRune(`/\:*?"<>|`, r) {
+			return '_'
+		}
+		return r
+	}, title)
+	if name = strings.Trim(name, ". "); name == "" {
+		return "Untitled"
+	}
+	return name
+}
+
+var quotaMessages = map[string]string{
+	"active": "You already have songs in progress. Wait for one to finish.",
+	"stored": "Your library is full. Delete a song first.",
+	"daily":  "You've used today's allowance. It resets at midnight UTC.",
+	"queue":  "The server has too many songs waiting. Try again later.",
+}
+
+func (s *Server) quotaOr(w http.ResponseWriter, r *http.Request, err error) {
+	var quota *store.QuotaError
+	if errors.As(err, &quota) {
+		httpx.Error(w, http.StatusTooManyRequests, "quota", quotaMessages[quota.Limit])
+		return
+	}
+	internal(w, r, err)
+}
+
+// postJob takes the audio file as the plain request body.
+func (s *Server) postJob(w http.ResponseWriter, r *http.Request, user store.User) {
+	model, ok := catalog.Find(r.URL.Query().Get("model"))
+	if !ok {
+		badRequest(w, "Choose one of the listed models.")
+		return
+	}
+	tooLarge := func() {
+		httpx.Error(w, http.StatusRequestEntityTooLarge, "too_large", "That file is too large.")
+	}
+	if r.ContentLength > s.config.MaxUpload {
+		tooLarge()
+		return
+	}
+	if !s.uploads.start(user.ID) {
+		httpx.Error(w, http.StatusTooManyRequests, "quota", "Another upload of yours is still running.")
+		return
+	}
+	defer s.uploads.done(user.ID)
+	if err := s.store.CheckQuota(r.Context(), user.ID, s.config.Quota); err != nil {
+		s.quotaOr(w, r, err)
+		return
+	}
+	if free, err := freeDisk(s.dir); err != nil || free < s.config.MinFreeDisk {
+		slog.Error("too little free disk space for uploads", "free", free, "error", err)
+		httpx.Error(w, http.StatusServiceUnavailable, "full", "The server is out of space. Try again later.")
+		return
+	}
+
+	id := rand.Text()
+	dir := filepath.Join(s.dir, id)
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		internal(w, r, err)
+		return
+	}
+	stored := false
+	defer func() {
+		if !stored {
+			os.RemoveAll(dir)
+		}
+	}()
+	switch err := s.receive(w, r, filepath.Join(dir, "input")); {
+	case errors.Is(err, httpx.ErrTooLarge):
+		tooLarge()
+		return
+	case errors.Is(err, media.ErrUnsupported):
+		httpx.Error(w, http.StatusUnsupportedMediaType, engine.CodeUnsupported, engine.Message(engine.CodeUnsupported))
+		return
+	case err != nil:
+		badRequest(w, "The upload did not complete. Try again.")
+		return
+	}
+	job, err := s.store.CreateJob(r.Context(), id, user.ID, cleanTitle(r.URL.Query().Get("name")), model.ID, s.config.Quota)
+	if err != nil {
+		s.quotaOr(w, r, err)
+		return
+	}
+	stored = true
+	s.notify()
+	slog.Info("job created", "job", id, "user", user.Username, "model", model.ID)
+	view, err := s.view(r, job)
+	if err != nil {
+		internal(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusCreated, view)
+}
+
+func (s *Server) receive(w http.ResponseWriter, r *http.Request, path string) error {
+	body := httpx.Body(w, r, s.config.MaxUpload)
+	head := make([]byte, media.SniffLen)
+	n, err := io.ReadFull(body, head)
+	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, io.EOF) {
+		return err
+	}
+	if _, err := media.Sniff(head[:n]); err != nil {
+		return err
+	}
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(file, io.MultiReader(bytes.NewReader(head[:n]), body))
+	return errors.Join(err, file.Close())
+}
+
+func attachment(w http.ResponseWriter, name string) {
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
+}
+
+// done finds a finished job of the user's.
+func (s *Server) done(w http.ResponseWriter, r *http.Request, user store.User) (store.Job, catalog.Model, bool) {
+	job, ok := s.find(w, r, user)
+	if !ok {
+		return job, catalog.Model{}, false
+	}
+	model, ok := catalog.Find(job.Model)
+	if !ok || job.State != store.Done {
+		httpx.Error(w, http.StatusConflict, "not_ready", "That song is not ready yet.")
+		return job, model, false
+	}
+	return job, model, true
+}
+
+func (s *Server) getStem(w http.ResponseWriter, r *http.Request, user store.User) {
+	job, model, ok := s.done(w, r, user)
+	if !ok {
+		return
+	}
+	stem, ext, _ := strings.Cut(r.PathValue("file"), ".")
+	for _, format := range stemFormats {
+		// The path is built from our own lists, never from the request.
+		if format.Ext != ext || !model.HasStem(stem) {
+			continue
+		}
+		file, err := os.Open(filepath.Join(s.dir, job.ID, stem+"."+format.Ext))
+		if err != nil {
+			internal(w, r, err)
+			return
+		}
+		defer file.Close()
+		header := w.Header()
+		header.Set("Content-Type", format.ContentType)
+		// The browser may keep a copy but must ask, and so be signed in, each time.
+		header.Set("Cache-Control", "private, no-cache")
+		header.Set("ETag", `"`+job.ID+"-"+stem+"-"+format.Ext+`"`)
+		if r.URL.Query().Has("download") {
+			attachment(w, fileName(job.Title)+" - "+stem+"."+format.Ext)
+		}
+		http.ServeContent(httpx.Writer(w), r, "", time.Time{}, file)
+		return
+	}
+	httpx.Error(w, http.StatusNotFound, "not_found", "There is no such track.")
+}
+
+func (s *Server) getArchive(w http.ResponseWriter, r *http.Request, user store.User) {
+	job, model, ok := s.done(w, r, user)
+	if !ok {
+		return
+	}
+	format := stemFormats[0]
+	if r.URL.Query().Get("format") == "mp3" {
+		format = stemFormats[1]
+	}
+	name := fileName(job.Title)
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Cache-Control", "no-store")
+	attachment(w, name+" - stems.zip")
+	archive := zip.NewWriter(httpx.Writer(w))
+	for _, stem := range model.Stems {
+		// Stored as is: these files are compressed already.
+		entry, err := archive.CreateHeader(&zip.FileHeader{Name: name + " - " + stem + "." + format.Ext, Method: zip.Store, Modified: job.CreatedAt})
+		if err == nil {
+			err = copyFile(entry, filepath.Join(s.dir, job.ID, stem+"."+format.Ext))
+		}
+		if err != nil {
+			// The status is already sent. Cutting the connection tells the
+			// browser that the file is incomplete.
+			slog.Warn("archive interrupted", "job", job.ID, "error", err)
+			panic(http.ErrAbortHandler)
+		}
+	}
+	if err := archive.Close(); err != nil {
+		panic(http.ErrAbortHandler)
+	}
+}
+
+func copyFile(w io.Writer, path string) error {
+	file, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	_, err = io.Copy(w, file)
+	return err
+}
+
+// postCoach streams an answer as one JSON object per line.
+func (s *Server) postCoach(w http.ResponseWriter, r *http.Request, user store.User) {
+	if s.config.Coach == nil {
+		httpx.Error(w, http.StatusNotFound, "not_found", "The practice coach is not set up here.")
+		return
+	}
+	job, _, ok := s.done(w, r, user)
+	if !ok {
+		return
+	}
+	var body struct {
+		Messages []coach.Message `json:"messages"`
+		Practice coach.Practice  `json:"practice"`
+	}
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+	if err := decoder.Decode(&body); err != nil {
+		badRequest(w, "That request could not be read.")
+		return
+	}
+	song := coach.Song{Title: job.Title, Seconds: job.Result.Seconds, BPM: job.Result.BPM}
+	for _, stem := range job.Result.Stems {
+		song.Stems = append(song.Stems, coach.Stem{Name: stem.Name, LevelDB: stem.LevelDB})
+	}
+	if err := coach.Validate(song, body.Practice, body.Messages); err != nil {
+		badRequest(w, "Keep questions under 2000 characters. If the conversation is long, start a new one.")
+		return
+	}
+	if !s.answers.start(user.ID) {
+		httpx.Error(w, http.StatusTooManyRequests, "quota", "The coach is still answering your last question.")
+		return
+	}
+	defer s.answers.done(user.ID)
+	if err := s.store.Use(r.Context(), user.ID, "coach", s.config.CoachDaily); err != nil {
+		var quota *store.QuotaError
+		if errors.As(err, &quota) {
+			httpx.Error(w, http.StatusTooManyRequests, "quota", "You've asked the coach all of today's questions. It resets at midnight UTC.")
+			return
+		}
+		internal(w, r, err)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/x-ndjson")
+	w.Header().Set("Cache-Control", "no-store")
+	out := httpx.Writer(w)
+	send := func(line map[string]string) error {
+		if err := json.NewEncoder(out).Encode(line); err != nil {
+			return err
+		}
+		return http.NewResponseController(w).Flush()
+	}
+	err := s.config.Coach.Ask(r.Context(), song, body.Practice, body.Messages, func(text string) error {
+		return send(map[string]string{"text": text})
+	})
+	switch {
+	case err == nil:
+		send(map[string]string{"end": "ok"})
+	case r.Context().Err() != nil: // the user closed the page
+	case errors.Is(err, coach.ErrDeclined):
+		send(map[string]string{"error": "The coach can't help with that. Try asking another way."})
+	default:
+		slog.Error("coach failed", "error", err)
+		send(map[string]string{"error": "The coach isn't available right now."})
+	}
+}
