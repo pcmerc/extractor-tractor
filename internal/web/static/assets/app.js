@@ -51,12 +51,13 @@ function form({ action, submit, fields, run }) {
 const field = (label, props, hint) =>
   h("label", { class: "field" }, h("span", {}, label), h("input", props), hint && h("small", {}, hint));
 
-function welcome() {
+function welcome(shared) {
   const canRegister = session.registration !== "closed";
   const box = h("div", { class: "card" });
+  const invitation = shared ? h("p", {}, "Someone shared a song with you. Sign in to open it.") : "";
   const signIn = () =>
     box.replaceChildren(
-      h("h2", {}, "Sign in"),
+      h("h2", {}, "Sign in"), invitation,
       form({
         action: "Sign in", submit: "Sign in",
         fields: [
@@ -65,7 +66,7 @@ function welcome() {
         ],
         run: async (data) => signedIn(await api("POST", "/api/login", data)),
       }),
-      canRegister && h("button", { class: "link", onclick: register }, "Create an account"),
+      canRegister ? h("button", { class: "link", onclick: register }, "Create an account") : "",
     );
   const register = () =>
     box.replaceChildren(
@@ -125,7 +126,7 @@ function status(job) {
     case "failed":
       return job.error;
     default:
-      return `${clock(job.seconds)}${job.bpm ? ` · ${Math.round(job.bpm)} BPM` : ""} · ${daysLeft(job.expires)}`;
+      return `${clock(job.seconds)}${job.bpm ? ` · ${Math.round(job.bpm)} BPM` : ""} · ${daysLeft(job.expires)}${job.shared ? " · shared" : ""}`;
   }
 }
 
@@ -258,7 +259,7 @@ function library() {
   show("Songs",
     h("section", { class: "add" }, h("h1", {}, "Your songs"), picker, drop, h("div", { class: "options" }, choice, note)),
     list,
-    h("p", { class: "fine" }, `Songs are private to you and deleted after ${limits.keep_days} days. You can split ${limits.daily} a day and keep ${limits.stored}.`));
+    h("p", { class: "fine" }, `Songs are private to you unless you share them, and are deleted after ${limits.keep_days} days. You can split ${limits.daily} a day and keep ${limits.stored}.`));
   refresh();
 }
 
@@ -298,18 +299,20 @@ function account() {
 async function route() {
   leave();
   leave = () => {};
-  if (!session.user) return welcome();
   const [, page, id] = location.hash.split("/");
+  const shared = page === "shared" && id;
+  if (!session.user && !(shared && session.sharing === "anyone")) return welcome(shared);
   if (page === "account") return account();
-  if (page === "song" && id) {
+  if ((page === "song" || shared) && id) {
     try {
-      const { elements, title, close } = await songPage(id, session);
+      const base = `/api/${shared ? "shared" : "jobs"}/${encodeURIComponent(id)}`;
+      const { elements, title, close } = await songPage(base, session, { own: !shared });
       if (location.hash.split("/")[2] !== id) return close(); // moved on meanwhile
       leave = close;
       show(title, ...elements);
     } catch (error) {
       if (error.status === 401) return start();
-      show("Not found", h("h1", {}, "That song isn't here"), h("p", {}, error.message), h("p", {}, h("a", { href: "#/" }, "Back to your songs")));
+      show("Not found", h("h1", {}, "That song isn't here"), h("p", {}, error.message), h("p", {}, h("a", { href: "#/" }, session.user ? "Back to your songs" : "Go to the start page")));
     }
     return;
   }

@@ -48,7 +48,7 @@ func start(t *testing.T, backend engine.Backend, change func(*Config)) *app {
 	web := httptest.NewUnstartedServer(nil)
 	address := "http://" + web.Listener.Addr().String()
 	config := Config{
-		PublicURL: address, DataDir: dir, Registration: RegistrationInvite, MaxUpload: 4 << 20, MaxDuration: time.Minute,
+		PublicURL: address, DataDir: dir, Registration: RegistrationInvite, Sharing: SharingAccounts, MaxUpload: 4 << 20, MaxDuration: time.Minute,
 		Quota: store.Quota{Active: 2, Stored: 5, Daily: 5, Queue: 10, KeepFor: time.Hour}, Parallel: 1, CoachDaily: 3,
 	}
 	if change != nil {
@@ -233,12 +233,12 @@ func TestPublicURL(t *testing.T) {
 		"https://stems.example.com": true, "https://stems.example.com/": true, "http://localhost:8080": true, "http://127.0.0.1:8080": true,
 		"http://stems.example.com": false, "https://stems.example.com/app": false, "stems.example.com": false, "": false,
 	} {
-		config := Config{PublicURL: address, DataDir: t.TempDir(), Registration: RegistrationInvite}
+		config := Config{PublicURL: address, DataDir: t.TempDir(), Registration: RegistrationInvite, Sharing: SharingOff}
 		if _, err := New(config, nil, nil); (err == nil) != ok {
 			t.Errorf("%q: got %v, want ok=%v", address, err, ok)
 		}
 	}
-	config := Config{PublicURL: "https://stems.example.com", DataDir: t.TempDir(), Registration: RegistrationInvite}
+	config := Config{PublicURL: "https://stems.example.com", DataDir: t.TempDir(), Registration: RegistrationInvite, Sharing: SharingOff}
 	s, _ := New(config, nil, nil)
 	w := httptest.NewRecorder()
 	s.setCookie(w, "x", time.Hour)
@@ -312,12 +312,106 @@ func TestEveryPrivateRouteNeedsSignIn(t *testing.T) {
 	c := a.client()
 	for _, target := range []string{
 		"GET /api/jobs", "POST /api/jobs?model=6stem", "GET /api/jobs/x", "DELETE /api/jobs/x", "GET /api/jobs/x/stems/drums.mp3",
-		"GET /api/jobs/x/archive", "POST /api/jobs/x/coach", "POST /api/account/password", "POST /api/account/delete",
+		"GET /api/jobs/x/archive", "POST /api/jobs/x/coach", "POST /api/jobs/x/share", "DELETE /api/jobs/x/share",
+		"GET /api/shared/x", "GET /api/shared/x/stems/drums.mp3", "GET /api/shared/x/archive", "POST /api/account/password", "POST /api/account/delete",
 	} {
 		method, path, _ := strings.Cut(target, " ")
 		if status, _, _ := c.send(method, path, strings.NewReader("{}"), nil); status != http.StatusUnauthorized {
 			t.Errorf("%s: got %d", target, status)
 		}
+	}
+}
+
+func TestSharing(t *testing.T) {
+	for _, mode := range []string{SharingAccounts, SharingAnyone, SharingOff} {
+		t.Run(mode, func(t *testing.T) {
+			a := start(t, enginetest.New(t, enginetest.Works), func(c *Config) { c.Sharing = mode })
+			alice, bob, visitor := a.user("alice"), a.user("bob"), a.client()
+			_, job := alice.upload(enginetest.Song(t, "mp3"), "Song.mp3")
+			own := "/api/jobs/" + job.ID
+			if status, _ := alice.json("POST", own+"/share", nil); mode != SharingOff && status != http.StatusConflict {
+				t.Errorf("sharing an unfinished song: got %d", status)
+			}
+			alice.wait(job.ID)
+
+			// share makes a link and returns the API path that it leads to.
+			share := func() string {
+				t.Helper()
+				status, reply := alice.json("POST", own+"/share", nil)
+				link, _ := reply["link"].(string)
+				secret, ok := strings.CutPrefix(link, a.url+"/#/shared/")
+				if status != http.StatusCreated || !ok || len(secret) < 40 {
+					t.Fatalf("share: %d %v", status, reply)
+				}
+				return "/api/shared/" + secret
+			}
+			// expect checks every way to use a link.
+			expect := func(what string, c *client, link string, want int) {
+				t.Helper()
+				for _, path := range []string{"", "/stems/drums.mp3", "/stems/drums.flac?download", "/archive"} {
+					if status, _, _ := c.send("GET", link+path, nil, nil); status != want {
+						t.Errorf("%s%s: got %d, want %d", what, path, status, want)
+					}
+				}
+			}
+			if mode == SharingOff {
+				if status, _ := alice.json("POST", own+"/share", nil); status != http.StatusNotFound {
+					t.Errorf("share: got %d", status)
+				}
+				secret, err := a.store.Share(t.Context(), 1, job.ID) // from before it was turned off
+				if err != nil {
+					t.Fatal(err)
+				}
+				expect("old link", bob, "/api/shared/"+secret, http.StatusNotFound)
+				return
+			}
+
+			if status, _ := bob.json("POST", own+"/share", nil); status != http.StatusNotFound {
+				t.Errorf("bob shares alice's song: got %d", status)
+			}
+			first := share()
+			expect("bob", bob, first, http.StatusOK)
+			if mode == SharingAnyone {
+				expect("visitor", visitor, first, http.StatusOK)
+			} else {
+				expect("visitor", visitor, first, http.StatusUnauthorized)
+			}
+			expect("wrong link", bob, "/api/shared/nope", http.StatusNotFound)
+			expect("job ID as link", bob, "/api/shared/"+job.ID, http.StatusNotFound)
+			// The link opens the song but gives no other rights over it.
+			for _, target := range []string{"GET " + own, "DELETE " + own, "DELETE " + first, "POST " + own + "/coach", "POST " + first + "/coach", "POST " + first + "/share"} {
+				method, path, _ := strings.Cut(target, " ")
+				if status, _, _ := bob.send(method, path, strings.NewReader("{}"), nil); status < 400 {
+					t.Errorf("bob, %s: got %d", target, status)
+				}
+			}
+			bob.send("DELETE", own+"/share", nil, nil)
+			expect("after bob tried to end it", bob, first, http.StatusOK)
+
+			second := share()
+			expect("replaced link", bob, first, http.StatusNotFound)
+			expect("new link", bob, second, http.StatusOK)
+			var view jobView
+			if _, data, _ := alice.send("GET", own, nil, nil); json.Unmarshal(data, &view) != nil || !view.Shared {
+				t.Errorf("alice doesn't see that her song is shared: %s", data)
+			}
+			if status, _, _ := alice.send("DELETE", own+"/share", nil, nil); status != http.StatusNoContent {
+				t.Errorf("stop sharing: got %d", status)
+			}
+			expect("ended link", bob, second, http.StatusNotFound)
+
+			third := share()
+			if err := a.store.SetDisabled(t.Context(), 1, true); err != nil {
+				t.Fatal(err)
+			}
+			expect("link of a blocked user", bob, third, http.StatusNotFound)
+			a.store.SetDisabled(t.Context(), 1, false)
+			expect("unblocked", bob, third, http.StatusOK)
+			if err := a.store.DeleteJob(t.Context(), 1, job.ID); err != nil {
+				t.Fatal(err)
+			}
+			expect("deleted song", bob, third, http.StatusNotFound)
+		})
 	}
 }
 

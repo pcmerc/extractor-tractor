@@ -8,10 +8,12 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/pcmerc/extractor-tractor/internal/auth"
 	"github.com/pcmerc/extractor-tractor/internal/coach"
 	"github.com/pcmerc/extractor-tractor/internal/engine"
 	"github.com/pcmerc/extractor-tractor/internal/httpx"
@@ -28,6 +30,7 @@ func cmdServe(ctx context.Context, args []string) error {
 	flags.StringVar(&config.PublicURL, "public-url", "http://localhost:8080", "the `address` people type in; must be https unless it is this machine")
 	flags.StringVar(&config.DataDir, "data-dir", webDir(), "`folder` for accounts and songs")
 	flags.StringVar(&config.Registration, "registration", web.RegistrationInvite, "who can create an account: invite, open or closed")
+	flags.StringVar(&config.Sharing, "sharing", web.SharingAccounts, "who can open a link that a user made to a song: accounts (people who are signed in), anyone or off")
 	proxies := flags.String("trusted-proxies", "", "comma-separated `networks` of your reverse proxies, whose X-Forwarded-For is believed")
 	upload := flags.Int64("max-upload-mb", 200, "largest upload in MB")
 	flags.DurationVar(&config.MaxDuration, "max-length", 15*time.Minute, "longest recording")
@@ -117,7 +120,7 @@ func cmdServe(ctx context.Context, args []string) error {
 func cmdEngine(ctx context.Context, args []string) error {
 	flags := newFlags("engine", "-token-file FILE [options]", "Offer this machine's separation engine to other machines, for use with their -backend option.")
 	addr := flags.String("addr", "127.0.0.1:9443", "`address` to listen on")
-	tokenFile := flags.String("token-file", "", "`file` with the token that clients must present, at least 32 characters")
+	tokenFile := flags.String("token-file", "", "`file` with the token that clients must present; created with a random token if it doesn't exist")
 	cert := flags.String("tls-cert", "", "certificate `file`, to serve https")
 	key := flags.String("tls-key", "", "private key `file` of the certificate")
 	upload := flags.Int64("max-upload-mb", 500, "largest upload in MB")
@@ -130,16 +133,19 @@ func cmdEngine(ctx context.Context, args []string) error {
 		return err
 	}
 	if *tokenFile == "" {
-		return errors.New("-token-file is required; create a token with: openssl rand -hex 32")
+		return errors.New("-token-file is required; the file is created if it doesn't exist")
 	}
 	if (*cert == "") != (*key == "") {
 		return errors.New("-tls-cert and -tls-key belong together")
+	}
+	privateFiles()
+	if err := createToken(*tokenFile); err != nil {
+		return err
 	}
 	token, err := readSecret(*tokenFile)
 	if err != nil {
 		return err
 	}
-	privateFiles()
 	local.parallel = *parallel
 	backend, err := local.open()
 	if err != nil {
@@ -162,6 +168,29 @@ func cmdEngine(ctx context.Context, args []string) error {
 		}
 	}
 	return listen(ctx, *addr, server.Handler(), *cert, *key, "engine is ready")
+}
+
+// createToken writes a new random token to path, unless there is a file already.
+func createToken(path string) error {
+	if _, err := os.Lstat(path); err == nil {
+		return nil
+	}
+	// Written elsewhere first, so that a client never reads half a token. Link
+	// fails if another engine was quicker, whose token then counts.
+	file, err := os.CreateTemp(filepath.Dir(path), ".token-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(file.Name())
+	_, err = fmt.Fprintln(file, auth.NewSecret())
+	if err := errors.Join(err, file.Close()); err != nil {
+		return err
+	}
+	if err := os.Link(file.Name(), path); err != nil && !errors.Is(err, os.ErrExist) {
+		return err
+	}
+	slog.Info("created a new token for clients", "file", path)
+	return nil
 }
 
 // listen serves until ctx ends, then gives open requests a moment to finish.

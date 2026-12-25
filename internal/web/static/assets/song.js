@@ -2,6 +2,7 @@
 import { Player } from "./audio.js";
 import { coachPanel } from "./coach.js";
 import { api, h, notify } from "./dom.js";
+import { shareDialog } from "./share.js";
 import { clamp, clock, peaks, tapTempo, wav } from "./math.js";
 
 const FAINT = -35; // quieter than this against the mix: probably not in the song
@@ -20,10 +21,10 @@ function remembered(id) {
 
 const number = (value, low, high, fallback) => (Number.isFinite(value) ? clamp(value, low, high) : fallback);
 
-export async function songPage(id, session) {
-  const job = await api("GET", `/api/jobs/${encodeURIComponent(id)}`);
+// `base` is the API address of the song: the user's own, or behind a link.
+export async function songPage(base, session, { own }) {
+  const job = await api("GET", base);
   if (job.state !== "done") throw new Error("It's still being separated. Try again when it's done.");
-  const base = `/api/jobs/${job.id}`;
   const saved = remembered(job.id);
   const state = {
     tracks: job.stems.map((stem) => {
@@ -333,9 +334,14 @@ export async function songPage(id, session) {
   loadAll();
 
   const control = (label, ...content) => h("div", { class: "control" }, h("span", { class: "label" }, label), h("div", { class: "row" }, ...content));
+  const shareButton = h("button", { onclick: () => shareDialog(job, session.sharing, drawShare) });
+  const drawShare = () => (shareButton.textContent = job.shared ? "Shared" : "Share");
+  drawShare();
+
   const elements = [
-    h("a", { class: "back", href: "#/" }, "Your songs"),
-    h("h1", { class: "song-title" }, job.title),
+    session.user && h("a", { class: "back", href: "#/" }, "Your songs"),
+    h("div", { class: "title-row" }, h("h1", { class: "song-title" }, job.title),
+      own ? session.sharing !== "off" && shareButton : h("span", { class: "shared-note" }, "Shared with you")),
     h("section", { class: "deck", "aria-label": "Player" },
       h("div", { class: "transport" }, playButton, h("div", { class: "where" }, time, seek)),
       h("div", { class: "settings" },
@@ -353,7 +359,7 @@ export async function songPage(id, session) {
       h("div", {}, h("a", { class: "button", href: `${base}/archive`, download: "" }, "Download all tracks"),
         h("details", {}, h("summary", {}, "Single tracks"), h("ul", {}, ...state.tracks.map((track) => h("li", {}, names[track.name] ?? track.name, " ",
           h("a", { href: `${base}/stems/${track.name}.flac?download`, download: "" }, "FLAC"), " ", h("a", { href: `${base}/stems/${track.name}.mp3?download`, download: "" }, "MP3"))))))),
-    session.coach && coachPanel(`${base}/coach`, session.coach, () => ({
+    own && session.coach && coachPanel(`${base}/coach`, session.coach, () => ({
       speed: state.rate, semitones: state.semitones, position: player.position,
       loop_start: state.loopOn ? state.loop.start : 0, loop_end: state.loopOn ? state.loop.end : 0,
       muted: state.tracks.filter((track) => track.mute).map((track) => track.name),

@@ -13,3 +13,9 @@ var Script []byte
 //
 //go:embed requirements.lock
 var Requirements []byte
+
+// RequirementsCPU is the same with a much smaller PyTorch that has no GPU
+// support, for Linux and Windows.
+//
+//go:embed requirements-cpu.lock
+var RequirementsCPU []byte

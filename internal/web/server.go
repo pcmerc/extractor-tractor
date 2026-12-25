@@ -36,11 +36,19 @@ const (
 	RegistrationClosed = "closed" // accounts are created on the command line
 )
 
+// Sharing modes: who can open a link to someone else's song.
+const (
+	SharingAccounts = "accounts" // people who are signed in
+	SharingAnyone   = "anyone"
+	SharingOff      = "off"
+)
+
 // Config holds what the operator can choose.
 type Config struct {
 	PublicURL      string // the address users type, such as https://stems.example.com
 	DataDir        string
 	Registration   string
+	Sharing        string
 	TrustedProxies []netip.Prefix
 	MaxUpload      int64
 	MaxDuration    time.Duration
@@ -61,9 +69,9 @@ type Server struct {
 	dir     string // job files, one directory per job
 	handler http.Handler
 
-	perIP, signIn, signInUser, register *limiter
-	uploads, answers                    oneAtATime
-	wake                                chan struct{}
+	perIP, signIn, signInUser, register, links *limiter
+	uploads, answers                           oneAtATime
+	wake                                       chan struct{}
 
 	mu       sync.Mutex
 	running  map[string]context.CancelFunc
@@ -86,6 +94,11 @@ func New(config Config, db *store.Store, backend engine.Backend) (*Server, error
 	default:
 		return nil, fmt.Errorf("unknown registration mode %q", config.Registration)
 	}
+	switch config.Sharing {
+	case SharingAccounts, SharingAnyone, SharingOff:
+	default:
+		return nil, fmt.Errorf("unknown sharing mode %q", config.Sharing)
+	}
 	dir := filepath.Join(config.DataDir, "jobs")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
@@ -97,6 +110,7 @@ func New(config Config, db *store.Store, backend engine.Backend) (*Server, error
 		signIn:     newLimiter(10, 20*time.Second),
 		signInUser: newLimiter(20, time.Minute),
 		register:   newLimiter(5, 10*time.Minute),
+		links:      newLimiter(100, 5*time.Second), // opening a song takes 7
 		uploads:    oneAtATime{limit: 1},
 		answers:    oneAtATime{limit: 1},
 		wake:       make(chan struct{}, 1),
@@ -133,11 +147,19 @@ func (s *Server) routes(assets fs.FS) http.Handler {
 	mux.HandleFunc("POST /api/account/delete", s.signedIn(s.postDeleteAccount))
 	mux.HandleFunc("GET /api/jobs", s.signedIn(s.getJobs))
 	mux.HandleFunc("POST /api/jobs", s.signedIn(s.postJob))
-	mux.HandleFunc("GET /api/jobs/{id}", s.signedIn(s.getJob))
+	mux.HandleFunc("GET /api/jobs/{id}", s.getJob(s.ownJob))
 	mux.HandleFunc("DELETE /api/jobs/{id}", s.signedIn(s.deleteJob))
-	mux.HandleFunc("GET /api/jobs/{id}/stems/{file}", s.signedIn(s.getStem))
-	mux.HandleFunc("GET /api/jobs/{id}/archive", s.signedIn(s.getArchive))
+	mux.HandleFunc("GET /api/jobs/{id}/stems/{file}", s.getStem(s.ownJob))
+	mux.HandleFunc("GET /api/jobs/{id}/archive", s.getArchive(s.ownJob))
 	mux.HandleFunc("POST /api/jobs/{id}/coach", s.signedIn(s.postCoach))
+
+	if s.config.Sharing != SharingOff {
+		mux.HandleFunc("POST /api/jobs/{id}/share", s.signedIn(s.postShare))
+		mux.HandleFunc("DELETE /api/jobs/{id}/share", s.signedIn(s.deleteShare))
+		mux.HandleFunc("GET /api/shared/{secret}", s.getJob(s.sharedJob))
+		mux.HandleFunc("GET /api/shared/{secret}/stems/{file}", s.getStem(s.sharedJob))
+		mux.HandleFunc("GET /api/shared/{secret}/archive", s.getArchive(s.sharedJob))
+	}
 
 	// Refuses requests that another site made a visitor's browser send.
 	protected := http.NewCrossOriginProtection()

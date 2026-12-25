@@ -7,6 +7,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/pcmerc/extractor-tractor/internal/auth"
 	"github.com/pcmerc/extractor-tractor/internal/engine"
 )
 
@@ -35,6 +36,7 @@ type Job struct {
 	CreatedAt  time.Time
 	FinishedAt time.Time
 	ExpiresAt  time.Time
+	Shared     bool // others can open it through a link
 }
 
 // Quota limits what one user may do. Active and Stored also protect the server
@@ -120,14 +122,15 @@ func (s *Store) CreateJob(ctx context.Context, id string, userID int64, title, m
 	})
 }
 
-const jobColumns = `id, user_id, title, model, state, error, result, created_at, finished_at, expires_at`
+const jobColumns = `id, user_id, title, model, state, error, result, created_at, finished_at, expires_at,
+	EXISTS (SELECT 1 FROM shares WHERE shares.job_id = jobs.id)`
 
 func scanJob(row interface{ Scan(...any) error }) (Job, error) {
 	var job Job
 	var result string
 	var created, expires int64
 	var finished sql.NullInt64
-	if err := row.Scan(&job.ID, &job.UserID, &job.Title, &job.Model, &job.State, &job.Error, &result, &created, &finished, &expires); err != nil {
+	if err := row.Scan(&job.ID, &job.UserID, &job.Title, &job.Model, &job.State, &job.Error, &result, &created, &finished, &expires, &job.Shared); err != nil {
 		return Job{}, notFound(err)
 	}
 	if result != "" {
@@ -175,6 +178,29 @@ func (s *Store) Ahead(ctx context.Context, job Job) (int, error) {
 // DeleteJob removes one of the user's own jobs.
 func (s *Store) DeleteJob(ctx context.Context, userID int64, id string) error {
 	return changed(s.db.ExecContext(ctx, `DELETE FROM jobs WHERE id = ? AND user_id = ?`, id, userID))
+}
+
+// Share creates the link secret for one of the user's own finished songs. An
+// earlier link stops working.
+func (s *Store) Share(ctx context.Context, userID int64, id string) (string, error) {
+	secret := auth.NewSecret()
+	return secret, changed(s.db.ExecContext(ctx, `INSERT INTO shares (job_id, hash, created_at)
+		SELECT id, ?, ? FROM jobs WHERE id = ? AND user_id = ? AND state = 'done'
+		ON CONFLICT (job_id) DO UPDATE SET hash = excluded.hash, created_at = excluded.created_at`,
+		auth.HashSecret(secret), s.now().Unix(), id, userID))
+}
+
+// Unshare ends the link to one of the user's own songs, if there is one.
+func (s *Store) Unshare(ctx context.Context, userID int64, id string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM shares WHERE job_id = (SELECT id FROM jobs WHERE id = ? AND user_id = ?)`, id, userID)
+	return err
+}
+
+// SharedJob returns the song that a link leads to.
+func (s *Store) SharedJob(ctx context.Context, secret string) (Job, error) {
+	return scanJob(s.db.QueryRowContext(ctx, `SELECT `+jobColumns+` FROM jobs
+		WHERE id = (SELECT job_id FROM shares WHERE hash = ?) AND expires_at > ?
+			AND user_id IN (SELECT id FROM users WHERE disabled = 0)`, auth.HashSecret(secret), s.now().Unix()))
 }
 
 // NextJob marks a queued job as running and returns it, or ErrNotFound. Users

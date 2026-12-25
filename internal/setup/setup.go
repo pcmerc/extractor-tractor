@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -60,10 +61,19 @@ func CheckPython(ctx context.Context, python string) error {
 	return nil
 }
 
+// cpuIndex has the builds of PyTorch without GPU support. The lock file's hashes
+// decide what is accepted from it, as for every other source.
+const cpuIndex = "https://download.pytorch.org/whl/cpu"
+
 // InstallPython creates the environment under dir, or leaves it alone when it
-// is complete and matches this version of the program.
-func InstallPython(ctx context.Context, python, dir string, out io.Writer) error {
-	sum := sha256.Sum256(worker.Requirements)
+// is complete and matches this version of the program. With cpu set, PyTorch
+// comes without GPU support, which makes it much smaller.
+func InstallPython(ctx context.Context, python, dir string, cpu bool, out io.Writer) error {
+	lock, about, options := worker.Requirements, "several GB", []string(nil)
+	if cpu {
+		lock, about, options = worker.RequirementsCPU, "about 300 MB", []string{"--extra-index-url", cpuIndex}
+	}
+	sum := sha256.Sum256(lock)
 	want := hex.EncodeToString(sum[:])
 	venv := filepath.Join(dir, "venv")
 	marker := filepath.Join(venv, "installed")
@@ -79,12 +89,12 @@ func InstallPython(ctx context.Context, python, dir string, out io.Writer) error
 		return err
 	}
 	defer os.Remove(requirements.Name())
-	_, err = requirements.Write(worker.Requirements)
+	_, err = requirements.Write(lock)
 	if err := errors.Join(err, requirements.Close()); err != nil {
 		return err
 	}
 
-	fmt.Fprintln(out, "Installing the Python environment. The download is several GB.")
+	fmt.Fprintf(out, "Installing the Python environment. The download is %s.\n", about)
 	run := func(name string, args ...string) error {
 		cmd := exec.CommandContext(ctx, name, args...)
 		cmd.Stdout, cmd.Stderr = out, out
@@ -99,8 +109,9 @@ func InstallPython(ctx context.Context, python, dir string, out io.Writer) error
 		return err
 	}
 	// Ready-made packages only: building one would run its code during install.
-	if err := run(Python(dir), "-I", "-m", "pip", "install", "--require-hashes", "--only-binary", ":all:", "--no-deps",
-		"--no-cache-dir", "--no-input", "--disable-pip-version-check", "-r", requirements.Name()); err != nil {
+	install := append([]string{"-I", "-m", "pip", "install", "--require-hashes", "--only-binary", ":all:", "--no-deps",
+		"--no-cache-dir", "--no-input", "--disable-pip-version-check", "-r", requirements.Name()}, options...)
+	if err := run(Python(dir), install...); err != nil {
 		return err
 	}
 	return os.WriteFile(marker, []byte(want), 0o644)
@@ -167,7 +178,17 @@ func install(ctx context.Context, file catalog.File, dir string, progress func(i
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return errors.Join(err, context.Cause(ctx))
+		if cause := context.Cause(ctx); cause != nil {
+			return cause
+		}
+		// After a redirect the address is long and holds a temporary signature.
+		var failed *url.Error
+		if errors.As(err, &failed) {
+			if address, parseErr := url.Parse(failed.URL); parseErr == nil {
+				return fmt.Errorf("download from %s: %w", address.Host, failed.Err)
+			}
+		}
+		return err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {

@@ -47,12 +47,14 @@ type jobView struct {
 	BPM       float64       `json:"bpm"`
 	FirstBeat float64       `json:"first_beat"`
 	Stems     []engine.Stem `json:"stems"`
+	Shared    bool          `json:"shared"`
 }
 
 func (s *Server) view(r *http.Request, job store.Job) (jobView, error) {
 	view := jobView{
 		ID: job.ID, Title: job.Title, Model: job.Model, State: job.State, Created: job.CreatedAt, Expires: job.ExpiresAt,
 		Seconds: job.Result.Seconds, BPM: job.Result.BPM, FirstBeat: job.Result.FirstBeat, Stems: job.Result.Stems,
+		Shared: job.Shared,
 	}
 	switch job.State {
 	case store.Failed:
@@ -100,17 +102,77 @@ func (s *Server) find(w http.ResponseWriter, r *http.Request, user store.User) (
 	return job, err == nil
 }
 
-func (s *Server) getJob(w http.ResponseWriter, r *http.Request, user store.User) {
-	job, ok := s.find(w, r, user)
+// A jobSource finds the song that a request may see, or answers the request
+// with an error.
+type jobSource func(http.ResponseWriter, *http.Request) (store.Job, bool)
+
+func (s *Server) ownJob(w http.ResponseWriter, r *http.Request) (store.Job, bool) {
+	user, ok := s.requireUser(w, r)
+	if !ok {
+		return store.Job{}, false
+	}
+	return s.find(w, r, user)
+}
+
+// sharedJob finds the song behind a link.
+func (s *Server) sharedJob(w http.ResponseWriter, r *http.Request) (store.Job, bool) {
+	if !s.links.allow(limitKey(clientIP(r, s.config.TrustedProxies))) {
+		tooMany(w, "Too many requests. Wait a moment.")
+		return store.Job{}, false
+	}
+	if s.config.Sharing != SharingAnyone {
+		if _, ok := s.requireUser(w, r); !ok {
+			return store.Job{}, false
+		}
+	}
+	job, err := s.store.SharedJob(r.Context(), r.PathValue("secret"))
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		httpx.Error(w, http.StatusNotFound, "not_found", "This link doesn't work any more. The song was deleted or is no longer shared.")
+	case err != nil:
+		internal(w, r, err)
+	}
+	return job, err == nil
+}
+
+// postShare creates a link to a song, which replaces an earlier one. Only its
+// hash is stored, so it can't be shown again.
+func (s *Server) postShare(w http.ResponseWriter, r *http.Request, user store.User) {
+	job, _, ok := s.done(w, r, s.ownJob)
 	if !ok {
 		return
 	}
-	view, err := s.view(r, job)
+	secret, err := s.store.Share(r.Context(), user.ID, job.ID)
 	if err != nil {
 		internal(w, r, err)
 		return
 	}
-	httpx.JSON(w, http.StatusOK, view)
+	slog.Info("song shared", "job", job.ID, "user", user.Username)
+	// The part after # never reaches a server, so it doesn't end up in logs.
+	httpx.JSON(w, http.StatusCreated, map[string]string{"link": s.origin() + "/#/shared/" + secret})
+}
+
+func (s *Server) deleteShare(w http.ResponseWriter, r *http.Request, user store.User) {
+	if err := s.store.Unshare(r.Context(), user.ID, r.PathValue("id")); err != nil {
+		internal(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) getJob(source jobSource) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		job, ok := source(w, r)
+		if !ok {
+			return
+		}
+		view, err := s.view(r, job)
+		if err != nil {
+			internal(w, r, err)
+			return
+		}
+		httpx.JSON(w, http.StatusOK, view)
+	}
 }
 
 func (s *Server) deleteJob(w http.ResponseWriter, r *http.Request, user store.User) {
@@ -269,9 +331,9 @@ func attachment(w http.ResponseWriter, name string) {
 	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
 }
 
-// done finds a finished job of the user's.
-func (s *Server) done(w http.ResponseWriter, r *http.Request, user store.User) (store.Job, catalog.Model, bool) {
-	job, ok := s.find(w, r, user)
+// done finds a job that has finished successfully.
+func (s *Server) done(w http.ResponseWriter, r *http.Request, source jobSource) (store.Job, catalog.Model, bool) {
+	job, ok := source(w, r)
 	if !ok {
 		return job, catalog.Model{}, false
 	}
@@ -283,66 +345,70 @@ func (s *Server) done(w http.ResponseWriter, r *http.Request, user store.User) (
 	return job, model, true
 }
 
-func (s *Server) getStem(w http.ResponseWriter, r *http.Request, user store.User) {
-	job, model, ok := s.done(w, r, user)
-	if !ok {
-		return
-	}
-	stem, ext, _ := strings.Cut(r.PathValue("file"), ".")
-	for _, format := range stemFormats {
-		// The path is built from our own lists, never from the request.
-		if format.Ext != ext || !model.HasStem(stem) {
-			continue
-		}
-		file, err := os.Open(filepath.Join(s.dir, job.ID, stem+"."+format.Ext))
-		if err != nil {
-			internal(w, r, err)
+func (s *Server) getStem(source jobSource) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		job, model, ok := s.done(w, r, source)
+		if !ok {
 			return
 		}
-		defer file.Close()
-		header := w.Header()
-		header.Set("Content-Type", format.ContentType)
-		// The browser may keep a copy but must ask, and so be signed in, each time.
-		header.Set("Cache-Control", "private, no-cache")
-		header.Set("ETag", `"`+job.ID+"-"+stem+"-"+format.Ext+`"`)
-		if r.URL.Query().Has("download") {
-			attachment(w, fileName(job.Title)+" - "+stem+"."+format.Ext)
+		stem, ext, _ := strings.Cut(r.PathValue("file"), ".")
+		for _, format := range stemFormats {
+			// The path is built from our own lists, never from the request.
+			if format.Ext != ext || !model.HasStem(stem) {
+				continue
+			}
+			file, err := os.Open(filepath.Join(s.dir, job.ID, stem+"."+format.Ext))
+			if err != nil {
+				internal(w, r, err)
+				return
+			}
+			defer file.Close()
+			header := w.Header()
+			header.Set("Content-Type", format.ContentType)
+			// The browser may keep a copy but must ask, and so be signed in, each time.
+			header.Set("Cache-Control", "private, no-cache")
+			header.Set("ETag", `"`+job.ID+"-"+stem+"-"+format.Ext+`"`)
+			if r.URL.Query().Has("download") {
+				attachment(w, fileName(job.Title)+" - "+stem+"."+format.Ext)
+			}
+			http.ServeContent(httpx.Writer(w), r, "", time.Time{}, file)
+			return
 		}
-		http.ServeContent(httpx.Writer(w), r, "", time.Time{}, file)
-		return
+		httpx.Error(w, http.StatusNotFound, "not_found", "There is no such track.")
 	}
-	httpx.Error(w, http.StatusNotFound, "not_found", "There is no such track.")
 }
 
-func (s *Server) getArchive(w http.ResponseWriter, r *http.Request, user store.User) {
-	job, model, ok := s.done(w, r, user)
-	if !ok {
-		return
-	}
-	format := stemFormats[0]
-	if r.URL.Query().Get("format") == "mp3" {
-		format = stemFormats[1]
-	}
-	name := fileName(job.Title)
-	w.Header().Set("Content-Type", "application/zip")
-	w.Header().Set("Cache-Control", "no-store")
-	attachment(w, name+" - stems.zip")
-	archive := zip.NewWriter(httpx.Writer(w))
-	for _, stem := range model.Stems {
-		// Stored as is: these files are compressed already.
-		entry, err := archive.CreateHeader(&zip.FileHeader{Name: name + " - " + stem + "." + format.Ext, Method: zip.Store, Modified: job.CreatedAt})
-		if err == nil {
-			err = copyFile(entry, filepath.Join(s.dir, job.ID, stem+"."+format.Ext))
+func (s *Server) getArchive(source jobSource) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		job, model, ok := s.done(w, r, source)
+		if !ok {
+			return
 		}
-		if err != nil {
-			// The status is already sent. Cutting the connection tells the
-			// browser that the file is incomplete.
-			slog.Warn("archive interrupted", "job", job.ID, "error", err)
+		format := stemFormats[0]
+		if r.URL.Query().Get("format") == "mp3" {
+			format = stemFormats[1]
+		}
+		name := fileName(job.Title)
+		w.Header().Set("Content-Type", "application/zip")
+		w.Header().Set("Cache-Control", "no-store")
+		attachment(w, name+" - stems.zip")
+		archive := zip.NewWriter(httpx.Writer(w))
+		for _, stem := range model.Stems {
+			// Stored as is: these files are compressed already.
+			entry, err := archive.CreateHeader(&zip.FileHeader{Name: name + " - " + stem + "." + format.Ext, Method: zip.Store, Modified: job.CreatedAt})
+			if err == nil {
+				err = copyFile(entry, filepath.Join(s.dir, job.ID, stem+"."+format.Ext))
+			}
+			if err != nil {
+				// The status is already sent. Cutting the connection tells the
+				// browser that the file is incomplete.
+				slog.Warn("archive interrupted", "job", job.ID, "error", err)
+				panic(http.ErrAbortHandler)
+			}
+		}
+		if err := archive.Close(); err != nil {
 			panic(http.ErrAbortHandler)
 		}
-	}
-	if err := archive.Close(); err != nil {
-		panic(http.ErrAbortHandler)
 	}
 }
 
@@ -362,7 +428,7 @@ func (s *Server) postCoach(w http.ResponseWriter, r *http.Request, user store.Us
 		httpx.Error(w, http.StatusNotFound, "not_found", "The practice coach is not set up here.")
 		return
 	}
-	job, _, ok := s.done(w, r, user)
+	job, _, ok := s.done(w, r, s.ownJob)
 	if !ok {
 		return
 	}

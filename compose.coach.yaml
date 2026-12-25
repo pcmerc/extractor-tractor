@@ -1,0 +1,10 @@
+# Gives the practice coach its API key, and a way to reach a model on this host.
+# In .env: COMPOSE_FILE=compose.yaml:compose.coach.yaml
+services:
+  web:
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    secrets: [coach-key]
+
+secrets:
+  coach-key:
+    file: ${COACH_KEY_FILE:-/dev/null}

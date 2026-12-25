@@ -19,7 +19,7 @@ func (o *localOptions) add(flags *flag.FlagSet) {
 	flags.StringVar(&o.dir, "engine-dir", filepath.Join(defaultDir(), "engine"), "`folder` where setup installed the engine")
 	flags.StringVar(&o.python, "python", "", "Python `program` that has Demucs, instead of the one setup installed")
 	flags.StringVar(&o.device, "device", "auto", "where to run the model: auto, cpu, cuda or mps")
-	flags.StringVar(&o.work, "work-dir", "", "`folder` for temporary files, about 100 MB per minute of music")
+	flags.StringVar(&o.work, "work-dir", "", "`folder` for temporary files, about 200 MB per minute of music")
 }
 
 func (o *localOptions) open() (*engine.Local, error) {

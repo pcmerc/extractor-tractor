@@ -90,6 +90,10 @@ input[type=range] { margin: 0; min-width: 0; height: 1.75rem; }
 .columns { display: grid; gap: 1.5rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr)); }
 dialog { background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: calc(var(--round) * 1.5); padding: 1.5rem; width: min(28rem, calc(100vw - 2rem)); }
 dialog::backdrop { background: rgb(0 0 0 / .5); }
+.share { display: none; }
+.share[open] { display: grid; gap: 1rem; width: min(34rem, calc(100vw - 2rem)); }
+.share-link { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .5rem; }
+.share .actions { flex-wrap: wrap; justify-content: flex-end; }
 .actions { display: flex; gap: .6rem; justify-self: end; }
 #notice { position: fixed; inset: auto 1rem 1.25rem; margin: auto; width: fit-content; max-width: 34rem; padding: .7rem 1.1rem; border-radius: var(--round); background: var(--ink); color: var(--ground); font-weight: 600; visibility: hidden; opacity: 0; transition: opacity .2s, visibility .2s; z-index: 10; }
 #notice.show { visibility: visible; opacity: 1; }
@@ -138,7 +142,9 @@ dialog::backdrop { background: rgb(0 0 0 / .5); }
 /* Practice page */
 .back { font-weight: 600; justify-self: start; }
 .back::before { content: "← "; }
-.song-title { overflow-wrap: anywhere; margin-top: -.75rem; }
+.title-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem 1.5rem; margin-top: -.75rem; }
+.song-title { overflow-wrap: anywhere; min-width: 0; }
+.shared-note { color: var(--soft); }
 .deck { display: grid; gap: 1.1rem; }
 .transport { display: flex; align-items: center; gap: 1.1rem; }
 .where { flex: 1; display: grid; min-width: 0; }

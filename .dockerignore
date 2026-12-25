@@ -1,0 +1,9 @@
+*
+!go.mod
+!go.sum
+!cmd
+!internal
+!worker/*.go
+!worker/separate.py
+!worker/*.lock
+!scripts

@@ -1,0 +1,20 @@
+{
+	admin off
+}
+
+{$DOMAIN} {
+	# Slightly above the application's own upload limit, which gives a better
+	# message.
+	request_body {
+		max_size 210MB
+	}
+	header -Server
+	encode {
+		match {
+			header Content-Type text/*
+			header Content-Type application/json*
+			header Content-Type application/wasm*
+		}
+	}
+	reverse_proxy web:8080
+}

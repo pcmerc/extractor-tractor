@@ -1,0 +1,77 @@
+# Security
+
+Please report problems privately to the owner of this repository, not in a
+public issue.
+
+The program is made for a public website that takes files from strangers. This
+is what it assumes and what it does about it.
+
+## Audio files are hostile
+
+Decoders are large programs that parse complicated input, so ffmpeg is treated
+as if it were already taken over.
+
+- The web application never opens a recording. It checks the first bytes for a
+  known type and hands the file on.
+- ffmpeg gets one input file, one format chosen by us rather than detected, a
+  short list of codecs, and no protocol but `file`.
+- On Linux, ffmpeg runs in a sandbox of its own: Landlock limits it to reading
+  that file and writing to one empty folder and blocks network connections;
+  there are limits on memory, processor time, file size and open files; it gets
+  no environment variables and can't gain privileges. `extractor-tractor doctor`
+  says whether the system supports this. macOS and Windows have only the time
+  limit, so use the containers there for files that you don't trust.
+- Python sees only raw samples, never the original file.
+- With `compose.yaml`, all of this happens in a container without internet
+  access, accounts or root rights, and with a read-only file system.
+
+## Models and Python packages are checked
+
+- Weights are downloaded only by `setup`, over https, from fixed revisions, and
+  must match size and SHA-256 in `internal/catalog`. The worker checks the hash
+  again before each use.
+- They are in the safetensors format. Pickle files, which can run code when
+  opened, are not supported.
+- Python packages are pinned by hash and installed ready-made, so that no build
+  script runs.
+
+## The website
+
+- Passwords are hashed with Argon2id. Sessions and invites are random and stored
+  only as hashes. Cookies are `Secure`, `HttpOnly` and `SameSite=Strict`.
+- Requests that change something are refused when they come from another site.
+- The content security policy allows scripts, styles and connections from the
+  site itself only. The pages never build HTML from text.
+- Someone else's song looks the same as one that doesn't exist.
+- A link to a shared song holds a random 256-bit secret, of which only the hash
+  is stored. The secret sits behind the `#`, so browsers don't send it when they
+  open the page. It gives read access to that one song, by default only to
+  people who are signed in, and ends when the owner stops sharing, makes a new
+  link, deletes the song or is blocked. Anyone who may open a link can also pass
+  it on.
+- Sign-in, registration, uploads, storage, daily use and the queue are limited.
+- https is required except on the same machine.
+- Songs are deleted on schedule, and at once when the user or the account is
+  deleted. The original upload goes as soon as the song is separated.
+
+## The practice coach
+
+- It is off until the operator sets it up. Users can't choose where it connects.
+- Song titles and questions come from users and could try to manipulate the
+  model. It has no tools and no access to anything, so the worst result is a
+  strange answer to the person who asked. Answers are shown as plain text.
+
+## Secrets
+
+Tokens and API keys are read from files, not from options or environment
+variables, where other programs could see them, and are never logged.
+
+## What this doesn't cover
+
+- Anyone with access to the server's files or to Docker can read the songs. They
+  are not encrypted on disk.
+- The engine's token gives full use of the engine. Create one per engine, and
+  replace it by deleting the token file and restarting.
+- The limits slow down a flood of requests but can't stop a large attack. Put a
+  service for that in front if you expect one.
+- User names are not secret: registration has to say when one is taken.

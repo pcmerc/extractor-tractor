@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -22,9 +23,13 @@ func cmdSetup(ctx context.Context, args []string) error {
 	dir := flags.String("engine-dir", filepath.Join(defaultDir(), "engine"), "`folder` to install to")
 	python := flags.String("python", "", "Python `program` (3.11 to 3.14) to build the environment with")
 	models := flags.String("models", catalog.Default, "comma-separated `models` to download, or \"all\": "+strings.Join(catalog.IDs(), ", "))
+	cpu := flags.Bool("cpu", runtime.GOOS == "windows", "on Linux and Windows, install a much smaller PyTorch that can't use a GPU")
 	only := flags.Bool("models-only", false, "download models without installing the Python environment")
 	if err := noArguments(flags, args); err != nil {
 		return err
+	}
+	if *cpu && runtime.GOOS == "darwin" {
+		return errors.New("-cpu is for Linux and Windows; the Mac version is small already")
 	}
 	folder, err := filepath.Abs(*dir)
 	if err != nil {
@@ -53,7 +58,7 @@ func cmdSetup(ctx context.Context, args []string) error {
 		} else if err := setup.CheckPython(ctx, *python); err != nil {
 			return err
 		}
-		if err := setup.InstallPython(ctx, *python, folder, os.Stderr); err != nil {
+		if err := setup.InstallPython(ctx, *python, folder, *cpu, os.Stderr); err != nil {
 			return err
 		}
 	}

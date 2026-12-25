@@ -75,6 +75,13 @@ CREATE TABLE IF NOT EXISTS jobs (
 CREATE INDEX IF NOT EXISTS jobs_user ON jobs(user_id, created_at);
 CREATE INDEX IF NOT EXISTS jobs_state ON jobs(state, created_at);
 
+-- One link per song that lets others open it. It goes away with the song.
+CREATE TABLE IF NOT EXISTS shares (
+	job_id     TEXT PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE,
+	hash       BLOB NOT NULL UNIQUE,
+	created_at INTEGER NOT NULL
+) STRICT, WITHOUT ROWID;
+
 -- What each user has done today. Kept apart from jobs so that deleting a job
 -- does not give its quota back.
 CREATE TABLE IF NOT EXISTS usage (

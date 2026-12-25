@@ -125,10 +125,17 @@ func TestSecretsAreNotStored(t *testing.T) {
 	alice := addUser(t, s, "alice")
 	session, _ := s.CreateSession(t.Context(), alice.ID)
 	invite, _ := s.CreateInvite(t.Context(), "", time.Hour)
+	s.CreateJob(t.Context(), "a1", alice.ID, "Song", "6stem", generous)
+	s.NextJob(t.Context())
+	s.FinishJob(t.Context(), "a1", engine.Result{}, "")
+	link, err := s.Share(t.Context(), alice.ID, "a1")
+	if err != nil {
+		t.Fatal(err)
+	}
 	files, _ := filepath.Glob(filepath.Join(dir, "*"))
 	for _, path := range files {
 		data, _ := os.ReadFile(path)
-		if strings.Contains(string(data), session) || strings.Contains(string(data), invite) {
+		if strings.Contains(string(data), session) || strings.Contains(string(data), invite) || strings.Contains(string(data), link) {
 			t.Errorf("%s contains a usable secret", path)
 		}
 		if info, _ := os.Stat(path); info.Mode().Perm()&0o077 != 0 {

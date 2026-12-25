@@ -56,21 +56,28 @@ func (s *Server) currentUser(r *http.Request) (store.User, error) {
 // signedIn wraps handlers that need a user.
 func (s *Server) signedIn(handler func(http.ResponseWriter, *http.Request, store.User)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		user, err := s.currentUser(r)
-		switch {
-		case errors.Is(err, store.ErrNotFound):
-			httpx.Error(w, http.StatusUnauthorized, "signed_out", "Sign in to continue.")
-		case err != nil:
-			internal(w, r, err)
-		default:
+		if user, ok := s.requireUser(w, r); ok {
 			handler(w, r, user)
 		}
 	}
 }
 
+// requireUser returns the signed-in user, or answers the request with an error.
+func (s *Server) requireUser(w http.ResponseWriter, r *http.Request) (store.User, bool) {
+	user, err := s.currentUser(r)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		httpx.Error(w, http.StatusUnauthorized, "signed_out", "Sign in to continue.")
+	case err != nil:
+		internal(w, r, err)
+	}
+	return user, err == nil
+}
+
 type sessionInfo struct {
 	User         string          `json:"user"`
 	Registration string          `json:"registration"`
+	Sharing      string          `json:"sharing"`
 	Models       []catalog.Model `json:"models"`
 	Coach        string          `json:"coach"` // who answers; empty when off
 	Limits       struct {
@@ -84,7 +91,7 @@ type sessionInfo struct {
 }
 
 func (s *Server) sessionInfo(user string) sessionInfo {
-	info := sessionInfo{User: user, Registration: s.config.Registration, Models: catalog.Models}
+	info := sessionInfo{User: user, Registration: s.config.Registration, Sharing: s.config.Sharing, Models: catalog.Models}
 	if s.config.Coach != nil && user != "" {
 		info.Coach = s.config.Coach.Where
 	}
