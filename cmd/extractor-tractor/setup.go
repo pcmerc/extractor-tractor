@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -13,6 +14,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/pcmerc/extractor-tractor/internal/catalog"
+	"github.com/pcmerc/extractor-tractor/internal/engine"
 	"github.com/pcmerc/extractor-tractor/internal/media"
 	"github.com/pcmerc/extractor-tractor/internal/sandbox"
 	"github.com/pcmerc/extractor-tractor/internal/setup"
@@ -23,13 +25,19 @@ func cmdSetup(ctx context.Context, args []string) error {
 	dir := flags.String("engine-dir", filepath.Join(defaultDir(), "engine"), "`folder` to install to")
 	python := flags.String("python", "", "Python `program` (3.11 to 3.14) to build the environment with")
 	models := flags.String("models", catalog.Default, "comma-separated `models` to download, or \"all\": "+strings.Join(catalog.IDs(), ", "))
-	cpu := flags.Bool("cpu", runtime.GOOS == "windows", "on Linux and Windows, install a much smaller PyTorch that can't use a GPU")
+	gpu := flags.String("gpu", "", "`kind` of GPU to install for: "+strings.Join(append([]string{setup.Auto}, setup.Builds(runtime.GOOS, runtime.GOARCH)...), ", ")+
+		"; by default the same as last time, or auto, which looks at this machine")
+	chips := flags.String("amd-chips", "", "comma-separated AMD `chips` to install for, such as gfx1100, instead of those in this machine")
+	cpu := flags.Bool("cpu", false, "the same as -gpu none: much smaller, but can't use a GPU")
 	only := flags.Bool("models-only", false, "download models without installing the Python environment")
 	if err := noArguments(flags, args); err != nil {
 		return err
 	}
-	if *cpu && runtime.GOOS == "darwin" {
-		return errors.New("-cpu is for Linux and Windows; the Mac version is small already")
+	if *cpu {
+		if *gpu != "" && *gpu != setup.None {
+			return errors.New("-cpu and -gpu contradict each other")
+		}
+		*gpu = setup.None
 	}
 	folder, err := filepath.Abs(*dir)
 	if err != nil {
@@ -51,6 +59,13 @@ func cmdSetup(ctx context.Context, args []string) error {
 	}
 
 	if !*only {
+		build, note, err := setup.Choose(*gpu, splitList(*chips), folder)
+		if err != nil {
+			return err
+		}
+		if note != "" {
+			fmt.Fprintln(os.Stderr, note)
+		}
 		if *python == "" {
 			if *python, err = setup.FindPython(ctx); err != nil {
 				return err
@@ -58,7 +73,7 @@ func cmdSetup(ctx context.Context, args []string) error {
 		} else if err := setup.CheckPython(ctx, *python); err != nil {
 			return err
 		}
-		if err := setup.InstallPython(ctx, *python, folder, *cpu, os.Stderr); err != nil {
+		if err := setup.InstallPython(ctx, *python, folder, build, os.Stderr); err != nil {
 			return err
 		}
 	}
@@ -82,8 +97,64 @@ func cmdSetup(ctx context.Context, args []string) error {
 	if _, err := media.Find(); err != nil {
 		return fmt.Errorf("the engine is installed, but ffmpeg is missing: %w", err)
 	}
+	if !*only {
+		options := localOptions{dir: folder, device: "auto"}
+		local, err := options.open()
+		if err != nil {
+			return err
+		}
+		defer local.Close()
+		device, notes, err := options.findDevice(ctx, local)
+		if err != nil {
+			return err
+		}
+		for _, note := range notes {
+			fmt.Fprintln(os.Stderr, "Note:", note)
+		}
+		fmt.Fprintf(os.Stderr, "Songs will be separated on %s.\n", device)
+	}
 	fmt.Fprintln(os.Stderr, "Ready. Try: extractor-tractor separate SONG.mp3")
 	return nil
+}
+
+// splitList splits a list at commas, without empty entries.
+func splitList(text string) []string {
+	return strings.FieldsFunc(text, func(r rune) bool { return r == ',' || r == ' ' })
+}
+
+// findDevice tries out where songs will be separated. The notes are about GPUs
+// that should work but don't.
+func (o *localOptions) findDevice(ctx context.Context, local *engine.Local) (device string, notes []string, err error) {
+	device, notes, err = local.FindDevice(ctx)
+	if err != nil || o.python != "" || o.device != "auto" || device != engine.Processor {
+		return device, notes, err
+	}
+	switch build, _ := setup.Installed(o.dir); build.GPU {
+	case setup.NVIDIA:
+		notes = append(notes, "the engine is installed for NVIDIA GPUs, but can't use one; check that the NVIDIA driver is installed and not too old")
+	case setup.AMD:
+		notes = append(notes, "the engine is installed for "+build.String()+", but can't use one; check that this user may use /dev/kfd and /dev/dri, usually as a member of the groups render and video")
+	case setup.Intel:
+		notes = append(notes, "the engine is installed for Intel GPUs, but can't use one; check that Intel's driver with Level Zero is installed (on Ubuntu: libze1 and libze-intel-gpu1) and that this user may use /dev/dri, usually as a member of the group render")
+	}
+	return device, notes, nil
+}
+
+// logDevice tells the operator of a service what it runs on. This takes a few
+// seconds, so the service doesn't wait for it.
+func (o *localOptions) logDevice(ctx context.Context, local *engine.Local) {
+	device, notes, err := o.findDevice(ctx, local)
+	if ctx.Err() != nil {
+		return
+	}
+	if err != nil {
+		slog.Error("songs can't be separated", "error", err)
+		return
+	}
+	for _, note := range notes {
+		slog.Warn("a GPU can't be used", "reason", note)
+	}
+	slog.Info("songs are separated on " + device)
 }
 
 func cmdDoctor(ctx context.Context, args []string) error {
@@ -114,7 +185,21 @@ func cmdDoctor(ctx context.Context, args []string) error {
 		if python == "" {
 			python = setup.Python(backend.dir)
 		}
-		report("Python environment", setup.CheckEngine(ctx, python), python)
+		err = setup.CheckEngine(ctx, python)
+		report("Python environment", err, python)
+		if err == nil {
+			var device string
+			var notes []string
+			local, err := backend.localOptions.open()
+			if err == nil {
+				defer local.Close()
+				device, notes, err = backend.findDevice(ctx, local)
+			}
+			for _, note := range notes {
+				fmt.Println("note  GPU:", note)
+			}
+			report("separating on", err, device)
+		}
 		installed := 0
 		for _, model := range catalog.Models {
 			err := setup.VerifyModel(model, setup.Models(backend.dir))

@@ -1,7 +1,8 @@
 """Split one song into stems with Demucs.
 
 This is started by the Go program, once per song. It is not meant to be run by
-hand. The contract is deliberately narrow:
+hand. With the arguments "devices DEVICE" it only reports, as one JSON object,
+where it would run. Otherwise the contract is deliberately narrow:
 
   stdin   one line of JSON describing the job (see `Job`). The pipe then stays
           open: when it closes, the parent is gone and this process exits.
@@ -37,6 +38,7 @@ CHANNELS = 2
 # the stems still add up to the original balance.
 CEILING = 0.98
 SOURCE_NAME = re.compile(r"^[a-z]{1,16}$")
+DEVICES = ("auto", "cpu", "cuda", "xpu", "mps")
 # The only model class a weights file may ask for.
 ALLOWED_CLASS = "demucs.htdemucs.HTDemucs"
 
@@ -73,7 +75,7 @@ class Job:
         )
         if not job.weights:
             raise JobError("bad_job", "no weights given")
-        if job.device not in ("auto", "cpu", "cuda", "mps"):
+        if job.device not in DEVICES:
             raise JobError("bad_job", "unknown device")
         if not 0 <= job.shifts <= 10:
             raise JobError("bad_job", "shifts out of range")
@@ -174,7 +176,7 @@ def estimate_tempo(audio: np.ndarray, rate: int = SAMPLE_RATE) -> tuple[float, f
 
 
 # --------------------------------------------------------------------------
-# Separation
+# Loading the model
 
 
 def verify(path: Path, expected: str) -> None:
@@ -211,16 +213,104 @@ def load_model(job: Job) -> Any:
     return model
 
 
-def pick_device(requested: str) -> str:
+# --------------------------------------------------------------------------
+# Choosing where to run
+
+
+@dataclass(frozen=True)
+class GPU:
+    device: str  # PyTorch's name for it
+    name: str
+    rank: tuple[float, ...]  # higher is probably faster, among GPUs of one kind
+    problem: str  # why it should not be used, if there is a reason
+
+
+def list_gpus(kind: str) -> list[GPU]:
+    """List the GPUs of one kind, best first: "cuda" (NVIDIA and AMD) or "xpu" (Intel)."""
     import torch
 
-    if requested != "auto":
-        return requested
-    if torch.cuda.is_available():
-        return "cuda"
-    if torch.backends.mps.is_available():
-        return "mps"
-    return "cpu"
+    module = getattr(torch, kind)
+    if not module.is_available():
+        return []
+    gpus = []
+    for index in range(module.device_count()):
+        device, info = f"{kind}:{index}", module.get_device_properties(index)
+        built_in = info.is_integrated_gpu if kind == "xpu" else info.is_integrated
+        problem = ""
+        if kind == "cuda" and torch.version.hip:
+            problem = missing_chip(info.gcnArchName)
+        problem = problem or try_out(device)
+        gpus.append(GPU(device, info.name, (not built_in, info.total_memory), problem))
+    return sorted(gpus, key=lambda gpu: (not gpu.problem, gpu.rank), reverse=True)
+
+
+def missing_chip(architecture: str) -> str:
+    """Say what is missing for an AMD chip, if anything.
+
+    PyTorch lists every AMD GPU, but has code for some only. Using another one
+    may crash the whole process, so it has to be ruled out beforehand.
+    """
+    import torch
+    from importlib.metadata import PackageNotFoundError, version
+
+    chip = architecture.split(":")[0]
+    if chip not in torch.cuda.get_arch_list():
+        return f"PyTorch does not support its chip, {chip}"
+    try:
+        version("rocm-sdk-core")
+    except PackageNotFoundError:
+        return ""  # another edition of ROCm, which has everything in one piece
+    try:
+        version(f"rocm-sdk-device-{chip}")
+    except PackageNotFoundError:
+        return f"the engine was installed without support for its chip, {chip}"
+    return ""
+
+
+def try_out(device: str) -> str:
+    """Run a small calculation, and return what went wrong, if anything."""
+    import torch
+
+    try:
+        signal = torch.ones(1, 2, 4096, device=device)
+        kernel = torch.ones(4, 2, 8, device=device)
+        folded = torch.nn.functional.conv1d(signal, kernel)
+        product = (folded @ folded.transpose(1, 2)).cpu()
+    except Exception as error:
+        return (str(error).strip() or type(error).__name__).splitlines()[0][:300]
+    # Every output of the convolution is 16, and there are 4089 of them.
+    return "" if bool((product == 16 * 16 * 4089).all()) else "it calculates wrongly"
+
+
+def pick_device(requested: str) -> tuple[str, str, list[str]]:
+    """Return the device to use, its name for people, and problems with others."""
+    import torch
+
+    problems: list[str] = []
+    for kind in ("cuda", "xpu"):
+        if requested not in ("auto", kind):
+            continue
+        for gpu in list_gpus(kind):
+            if not gpu.problem:
+                return gpu.device, gpu.name, problems
+            problems.append(f"{gpu.name}: {gpu.problem}")
+    if requested in ("cuda", "xpu"):
+        raise JobError("no_gpu", "; ".join(problems) or f"PyTorch finds no GPU for {requested}")
+    if requested == "mps" or (requested == "auto" and torch.backends.mps.is_available()):
+        return "mps", "the GPU of this Mac", problems
+    return "cpu", "the processor", problems
+
+
+def report_device(requested: str) -> None:
+    import demucs.htdemucs  # noqa: F401  only to see that it is there
+    import safetensors  # noqa: F401
+
+    _, name, problems = pick_device(requested)
+    emit("devices", device=name, problems=problems)
+
+
+# --------------------------------------------------------------------------
+# Separation
 
 
 def separate(job: Job) -> None:
@@ -238,8 +328,12 @@ def separate(job: Job) -> None:
 
     emit("progress", stage="loading", fraction=0.0)
     model = load_model(job)
-    device = pick_device(job.device)
-    print(f"device={device} seconds={length / SAMPLE_RATE:.1f}", file=sys.stderr)
+    # Said beforehand, because merely trying out a GPU can crash the process. The
+    # parent then knows that it is worth another attempt without one.
+    emit("device", gpu=job.device != "cpu")
+    device, device_name, _ = pick_device(job.device)
+    emit("device", gpu=device != "cpu")
+    print(f"device={device} ({device_name}) seconds={length / SAMPLE_RATE:.1f}", file=sys.stderr)
 
     # The same normalisation that Demucs applies in its own command line tool.
     reference = mix.mean(0)
@@ -294,12 +388,14 @@ def separate(job: Job) -> None:
         gain=round(gain, 6),
         bpm=tempo[0] if tempo else None,
         first_beat=tempo[1] if tempo else None,
-        device=device,
     )
 
 
 def main() -> int:
     try:
+        if len(sys.argv) == 3 and sys.argv[1] == "devices" and sys.argv[2] in DEVICES:
+            report_device(sys.argv[2])
+            return 0
         job = Job.parse(sys.stdin.buffer.readline(1 << 20).decode())
         exit_when_parent_dies()
         separate(job)
@@ -309,7 +405,9 @@ def main() -> int:
         print(f"{error.code}: {error}", file=sys.stderr)
     except Exception as error:
         text = str(error).lower()
-        out_of_memory = isinstance(error, MemoryError) or "out of memory" in text or "can't allocate" in text
+        out_of_memory = isinstance(error, MemoryError) or any(
+            sign in text for sign in ("out of memory", "can't allocate", "out_of_device_memory", "out_of_host_memory")
+        )
         emit("error", code="out_of_memory" if out_of_memory else "separation_failed")
         traceback.print_exc()
     return 1

@@ -71,6 +71,9 @@ jobs:
           cp .env.example .env
           docker compose config --quiet
           docker compose -f compose.yaml -f compose.gpu.yaml -f compose.coach.yaml config --quiet
+          for gpu in amd intel; do
+            RENDER_GROUP=992 docker compose -f compose.yaml -f "compose.$gpu.yaml" config --quiet
+          done
 
   web-image:
     runs-on: ubuntu-24.04

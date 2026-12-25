@@ -2,6 +2,7 @@ package engine
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -19,39 +21,50 @@ import (
 	"github.com/pcmerc/extractor-tractor/worker"
 )
 
-// Local separates songs on this machine.
-type Local struct {
+// Devices are the places where a model can run.
+var Devices = []string{
+	"auto", // the best GPU that works, or else the processor
+	"cpu",  // the processor
+	"cuda", // an NVIDIA or AMD GPU; PyTorch has the same name for both
+	"xpu",  // an Intel GPU
+	"mps",  // the GPU in a Mac
+}
+
+// Settings describe a local engine.
+type Settings struct {
 	Python   string // interpreter that has Demucs installed
 	ModelDir string // where the weights files are
+	CacheDir string // where GPU drivers keep what they compiled; it must be private to this user
 	WorkDir  string // scratch space; empty means the system default
-	Device   string // auto, cpu, cuda or mps
+	Device   string // one of Devices
+	Parallel int    // how many songs to work on at once; at least one
+}
 
+// Local separates songs on this machine.
+type Local struct {
+	Settings
 	tools  media.Tools
 	script string
 	slots  chan struct{}
 }
 
-// NewLocal prepares a local engine that works on up to parallel songs at once.
-// Close must be called to clean up.
-func NewLocal(python, modelDir, workDir, device string, parallel int) (*Local, error) {
+// NewLocal prepares a local engine. Close must be called to clean up.
+func NewLocal(settings Settings) (*Local, error) {
 	tools, err := media.Find()
 	if err != nil {
 		return nil, &Error{Code: CodeNotReady, Cause: err}
 	}
-	if python, err = filepath.Abs(python); err != nil {
-		return nil, err
-	}
-	if modelDir, err = filepath.Abs(modelDir); err != nil {
-		return nil, err
-	}
-	if workDir != "" {
-		if workDir, err = filepath.Abs(workDir); err != nil {
+	for _, path := range []*string{&settings.Python, &settings.ModelDir, &settings.CacheDir, &settings.WorkDir} {
+		if *path == "" {
+			continue
+		}
+		if *path, err = filepath.Abs(*path); err != nil {
 			return nil, err
 		}
 	}
 	// The script ships inside this binary. A private directory keeps other
 	// users of this machine from swapping it.
-	dir, err := os.MkdirTemp(workDir, "extractor-engine-")
+	dir, err := os.MkdirTemp(settings.WorkDir, "extractor-engine-")
 	if err != nil {
 		return nil, err
 	}
@@ -60,10 +73,25 @@ func NewLocal(python, modelDir, workDir, device string, parallel int) (*Local, e
 		os.RemoveAll(dir)
 		return nil, err
 	}
-	return &Local{
-		Python: python, ModelDir: modelDir, WorkDir: workDir, Device: device,
-		tools: tools, script: script, slots: make(chan struct{}, max(parallel, 1)),
-	}, nil
+	// Without a place to keep compiled GPU code, as in a read-only container,
+	// it at least lasts as long as this engine.
+	if settings.CacheDir == "" || !writable(settings.CacheDir) {
+		settings.CacheDir = filepath.Join(dir, "cache")
+		if err := os.Mkdir(settings.CacheDir, 0o700); err != nil {
+			os.RemoveAll(dir)
+			return nil, err
+		}
+	}
+	return &Local{Settings: settings, tools: tools, script: script, slots: make(chan struct{}, max(settings.Parallel, 1))}, nil
+}
+
+// writable creates a private folder, if necessary, and tries to write to it.
+func writable(dir string) bool {
+	if os.MkdirAll(dir, 0o700) != nil {
+		return false
+	}
+	probe, err := os.MkdirTemp(dir, ".probe-")
+	return err == nil && os.Remove(probe) == nil
 }
 
 // Close removes the engine's temporary files.
@@ -134,7 +162,12 @@ func (l *Local) Separate(ctx context.Context, req Request, progress func(Progres
 		return Result{}, decodeError(ctx, err)
 	}
 
-	result, err := l.runModel(ctx, req.Model, mix, separated, duration, progress)
+	result, triedGPU, err := l.runModel(ctx, req.Model, l.Device, mix, separated, duration, progress)
+	if err != nil && triedGPU && l.Device == "auto" && ctx.Err() == nil && Code(err) != CodeTimeout {
+		// A song may need more memory than the GPU has, and some drivers crash.
+		slog.Warn("the GPU failed; trying again on the processor", "error", err)
+		result, _, err = l.runModel(ctx, req.Model, "cpu", mix, separated, duration, progress)
+	}
 	if err != nil {
 		return Result{}, err
 	}
@@ -180,11 +213,84 @@ func decodeError(ctx context.Context, err error) error {
 
 // Settings that help Python find a GPU. Nothing else is passed on.
 var passThrough = []string{
-	"PATH", "LD_LIBRARY_PATH", "CUDA_VISIBLE_DEVICES", "NVIDIA_VISIBLE_DEVICES", "NVIDIA_DRIVER_CAPABILITIES",
-	"OMP_NUM_THREADS", "SYSTEMROOT",
+	"PATH", "LD_LIBRARY_PATH", "OMP_NUM_THREADS", "SYSTEMROOT",
+	"CUDA_VISIBLE_DEVICES", "NVIDIA_VISIBLE_DEVICES", "NVIDIA_DRIVER_CAPABILITIES",
+	"HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "HSA_OVERRIDE_GFX_VERSION", // AMD
+	"ONEAPI_DEVICE_SELECTOR", "ZE_AFFINITY_MASK", // Intel
 }
 
-func (l *Local) runModel(ctx context.Context, model catalog.Model, mix, out string, duration time.Duration, progress func(Progress)) (Result, error) {
+// command prepares to run the script, with dir as its place for temporary files.
+func (l *Local) command(ctx context.Context, dir string, args ...string) *exec.Cmd {
+	// -I ignores the user's Python settings and never imports from the current
+	// directory; -B leaves no cache files behind.
+	cmd := exec.CommandContext(ctx, l.Python, append([]string{"-I", "-B", l.script}, args...)...)
+	cmd.Dir = dir
+	// GPU drivers compile code for the chip, which can take minutes, and keep
+	// the result somewhere below the home folder. Intel's needs to be asked to.
+	cmd.Env = []string{
+		"HOME=" + l.CacheDir, "TMPDIR=" + dir, "LANG=C.UTF-8", "PYTHONUTF8=1",
+		"HF_HUB_OFFLINE=1", "PYTORCH_ENABLE_MPS_FALLBACK=1", "SYCL_CACHE_PERSISTENT=1",
+	}
+	if runtime.GOOS == "windows" {
+		cmd.Env = append(cmd.Env, "APPDATA="+l.CacheDir, "LOCALAPPDATA="+l.CacheDir, "TEMP="+dir, "TMP="+dir)
+	}
+	for _, name := range passThrough {
+		if value, ok := os.LookupEnv(name); ok {
+			cmd.Env = append(cmd.Env, name+"="+value)
+		}
+	}
+	cmd.WaitDelay = 5 * time.Second
+	sandbox.KillGroupOnCancel(cmd)
+	return cmd
+}
+
+// Processor is what FindDevice returns when no GPU can be used.
+const Processor = "the processor"
+
+// FindDevice tries out the GPUs and reports where songs will be separated, and
+// what is wrong with GPUs that can't be used.
+func (l *Local) FindDevice(ctx context.Context) (device string, problems []string, err error) {
+	device, problems, err = l.findDevice(ctx, l.Device)
+	if err != nil && l.Device == "auto" && ctx.Err() == nil {
+		// As in Separate: a crash may be the fault of a GPU driver.
+		var failure error
+		if device, _, failure = l.findDevice(ctx, "cpu"); failure == nil {
+			return device, []string{fmt.Sprintf("trying it out failed: %v", errors.Unwrap(err))}, nil
+		}
+	}
+	return device, problems, err
+}
+
+func (l *Local) findDevice(ctx context.Context, wanted string) (device string, problems []string, err error) {
+	dir, err := os.MkdirTemp(filepath.Dir(l.script), "devices-")
+	if err != nil {
+		return "", nil, err
+	}
+	defer os.RemoveAll(dir)
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	cmd := l.command(ctx, dir, "devices", wanted)
+	stderr := &tail{limit: 2 << 10}
+	cmd.Stderr = stderr
+	out, err := cmd.Output()
+	for line := range bytes.Lines(out) {
+		var message struct {
+			Type     string   `json:"type"`
+			Device   string   `json:"device"`
+			Problems []string `json:"problems"`
+		}
+		if json.Unmarshal(line, &message) == nil && message.Type == "devices" {
+			device, problems = message.Device, message.Problems
+		}
+	}
+	if err != nil || device == "" {
+		return "", nil, fail(CodeNotReady, "Python: %v: %s", err, stderr)
+	}
+	return device, problems, nil
+}
+
+// runModel also reports whether it got as far as trying a GPU.
+func (l *Local) runModel(ctx context.Context, model catalog.Model, device, mix, out string, duration time.Duration, progress func(Progress)) (_ Result, triedGPU bool, _ error) {
 	type weights struct {
 		Path   string `json:"path"`
 		SHA256 string `json:"sha256"`
@@ -197,13 +303,13 @@ func (l *Local) runModel(ctx context.Context, model catalog.Model, mix, out stri
 		Sources []string    `json:"sources"`
 		Device  string      `json:"device"`
 		Shifts  int         `json:"shifts"`
-	}{Mix: mix, Out: out, Blend: model.Blend, Sources: model.Stems, Device: l.Device, Shifts: 1}
+	}{Mix: mix, Out: out, Blend: model.Blend, Sources: model.Stems, Device: device, Shifts: 1}
 	for _, file := range model.Files {
 		job.Weights = append(job.Weights, weights{filepath.Join(l.ModelDir, file.Name), file.SHA256})
 	}
 	line, err := json.Marshal(job)
 	if err != nil {
-		return Result{}, err
+		return Result{}, triedGPU, err
 	}
 
 	// Generous: a slow CPU with the best model needs several times real time.
@@ -211,36 +317,21 @@ func (l *Local) runModel(ctx context.Context, model catalog.Model, mix, out stri
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute+40*duration)
 	defer cancel()
 
-	// -I ignores the user's Python settings and never imports from the current
-	// directory; -B leaves no cache files behind.
-	cmd := exec.CommandContext(ctx, l.Python, "-I", "-B", l.script)
-	cmd.Dir = out
-	cmd.Env = []string{
-		"HOME=" + out, "TMPDIR=" + out, "LANG=C.UTF-8", "PYTHONUTF8=1",
-		"HF_HUB_OFFLINE=1", "PYTORCH_ENABLE_MPS_FALLBACK=1",
-	}
-	for _, name := range passThrough {
-		if value, ok := os.LookupEnv(name); ok {
-			cmd.Env = append(cmd.Env, name+"="+value)
-		}
-	}
-	cmd.WaitDelay = 5 * time.Second
-	sandbox.KillGroupOnCancel(cmd)
-
+	cmd := l.command(ctx, out)
 	stderr := &tail{limit: 8 << 10}
 	cmd.Stderr = stderr
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return Result{}, fail(CodeFailed, "%w", err)
+		return Result{}, triedGPU, fail(CodeFailed, "%w", err)
 	}
 	// Kept open until the end: the script exits if this pipe closes, so it
 	// cannot outlive this process.
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
-		return Result{}, fail(CodeFailed, "%w", err)
+		return Result{}, triedGPU, fail(CodeFailed, "%w", err)
 	}
 	if err := cmd.Start(); err != nil {
-		return Result{}, fail(CodeNotReady, "start Python: %w", err)
+		return Result{}, triedGPU, fail(CodeNotReady, "start Python: %w", err)
 	}
 	stdin.Write(append(line, '\n'))
 
@@ -256,7 +347,7 @@ func (l *Local) runModel(ctx context.Context, model catalog.Model, mix, out stri
 			Stems     []Stem   `json:"stems"`
 			BPM       *float64 `json:"bpm"`
 			FirstBeat *float64 `json:"first_beat"`
-			Device    string   `json:"device"`
+			GPU       bool     `json:"gpu"`
 		}
 		if json.Unmarshal(scanner.Bytes(), &message) != nil {
 			continue // a library printed something of its own
@@ -266,11 +357,13 @@ func (l *Local) runModel(ctx context.Context, model catalog.Model, mix, out stri
 			if message.Stage == StageLoading || message.Stage == StageSeparating {
 				progress(Progress{message.Stage, min(max(message.Fraction, 0), 1)})
 			}
+		case "device":
+			triedGPU = message.GPU
 		case "error":
 			switch message.Code {
 			case "out_of_memory":
 				code = CodeMemory
-			case "bad_weights":
+			case "bad_weights", "no_gpu":
 				code = CodeNotReady
 			}
 		case "result":
@@ -278,26 +371,25 @@ func (l *Local) runModel(ctx context.Context, model catalog.Model, mix, out stri
 			if message.BPM != nil && message.FirstBeat != nil {
 				result.BPM, result.FirstBeat = *message.BPM, *message.FirstBeat
 			}
-			slog.Debug("model finished", "device", message.Device)
 		}
 	}
 	err = cmd.Wait()
 	stdin.Close()
 	switch {
 	case parent.Err() != nil:
-		return Result{}, parent.Err()
+		return Result{}, triedGPU, parent.Err()
 	case ctx.Err() != nil:
-		return Result{}, fail(CodeTimeout, "stopped after %v", 10*time.Minute+40*duration)
+		return Result{}, triedGPU, fail(CodeTimeout, "stopped after %v", 10*time.Minute+40*duration)
 	case err != nil || result == nil:
 		if strings.Contains(fmt.Sprint(err), "signal: killed") {
 			code = CodeMemory // the kernel's out-of-memory killer
 		}
-		return Result{}, fail(code, "Python: %v: %s", err, stderr)
+		return Result{}, triedGPU, fail(code, "Python: %v: %s", err, stderr)
 	}
 	if err := result.validate(model); err != nil {
-		return Result{}, fail(CodeFailed, "%w", err)
+		return Result{}, triedGPU, fail(CodeFailed, "%w", err)
 	}
-	return *result, nil
+	return *result, triedGPU, nil
 }
 
 // tail keeps the last limit bytes written to it: Python errors end with the

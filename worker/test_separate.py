@@ -8,6 +8,7 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -102,6 +103,7 @@ def test_writes_every_stem_at_full_length(job):
         path = Path(job["out"]) / f"{name}.f32"
         assert path.stat().st_size == size
         assert np.abs(np.fromfile(path, "<f4")).max() <= separate.CEILING + 1e-4
+    assert [m["gpu"] for m in messages if m["type"] == "device"] == [False, False]
     fractions = [m["fraction"] for m in messages if m.get("stage") == "separating"]
     assert fractions == sorted(fractions) and fractions[-1] <= 1
 
@@ -132,3 +134,142 @@ def test_exits_when_parent_goes_away(job):
     )
     process.communicate(json.dumps(job) + "\n", timeout=60)
     assert process.returncode == 3
+
+
+# --------------------------------------------------------------------------
+# Choosing where to run, with a stand-in for PyTorch and its GPUs
+
+
+def gpu(name, memory=8, built_in=False, chip=""):
+    return SimpleNamespace(name=name, total_memory=memory << 30, is_integrated=built_in, is_integrated_gpu=built_in, gcnArchName=chip)
+
+
+@pytest.fixture
+def machine(monkeypatch):
+    """Returns a function that installs GPUs. Those named "broken" fail when tried."""
+
+    def install(cuda=(), xpu=(), hip=None, mac=False, chips=("gfx1100", "gfx1201"), packages=()):
+        def kind(gpus):
+            return SimpleNamespace(
+                is_available=lambda: bool(gpus),
+                device_count=lambda: len(gpus),
+                get_device_properties=lambda index: gpus[index],
+                get_arch_list=lambda: list(chips),
+            )
+
+        def version(package):
+            import importlib.metadata
+
+            if package not in packages:
+                raise importlib.metadata.PackageNotFoundError(package)
+            return "10.2.0"
+
+        def try_out(device):
+            name, _, index = device.partition(":")
+            tried.append(device)
+            return "it is broken" if "broken" in {"cuda": cuda, "xpu": xpu}[name][int(index)].name else ""
+
+        tried = []
+        torch = SimpleNamespace(
+            cuda=kind(cuda),
+            xpu=kind(xpu),
+            version=SimpleNamespace(hip=hip),
+            backends=SimpleNamespace(mps=SimpleNamespace(is_available=lambda: mac)),
+        )
+        monkeypatch.setitem(sys.modules, "torch", torch)
+        monkeypatch.setattr("importlib.metadata.version", version)
+        monkeypatch.setattr(separate, "try_out", try_out)
+        return tried
+
+    return install
+
+
+def test_auto_uses_the_best_gpu(machine):
+    machine()
+    assert separate.pick_device("auto") == ("cpu", "the processor", [])
+    machine(mac=True)
+    assert separate.pick_device("auto")[0] == "mps"
+    machine(cuda=[gpu("small", 4), gpu("large", 24)])
+    assert separate.pick_device("auto") == ("cuda:1", "large", [])
+    # A GPU inside the processor counts the computer's memory as its own.
+    machine(xpu=[gpu("in the processor", 64, built_in=True), gpu("Arc", 12)])
+    assert separate.pick_device("auto") == ("xpu:1", "Arc", [])
+    machine(cuda=[gpu("a", 24), gpu("b", 24)])
+    assert separate.pick_device("auto")[0] in ("cuda:0", "cuda:1")
+
+
+def test_auto_passes_over_broken_gpus(machine):
+    machine(cuda=[gpu("broken", 24), gpu("old", 4)])
+    device, name, _ = separate.pick_device("auto")
+    assert (device, name) == ("cuda:1", "old")
+    machine(xpu=[gpu("broken Arc")])
+    assert separate.pick_device("auto") == ("cpu", "the processor", ["broken Arc: it is broken"])
+
+
+def test_amd_chips_without_support_are_not_even_tried(machine):
+    radeon, ryzen = gpu("Radeon", 16, chip="gfx1100"), gpu("Ryzen", 32, built_in=True, chip="gfx1036:xnack-")
+    packages = ("rocm-sdk-core", "rocm-sdk-device-gfx1100")
+    tried = machine(cuda=[ryzen, radeon], hip="10.2", packages=packages)
+    assert separate.pick_device("auto") == ("cuda:1", "Radeon", [])
+    assert tried == ["cuda:1"]
+
+    tried = machine(cuda=[ryzen], hip="10.2", packages=packages)
+    device, _, problems = separate.pick_device("auto")
+    assert device == "cpu" and "gfx1036" in problems[0] and tried == []
+
+    newer = gpu("Radeon", 16, chip="gfx1201")
+    tried = machine(cuda=[newer], hip="10.2", packages=packages)
+    device, _, problems = separate.pick_device("auto")
+    assert device == "cpu" and "installed without support" in problems[0] and tried == []
+    # An environment that someone else made may have ROCm in one piece.
+    machine(cuda=[newer], hip="10.2")
+    assert separate.pick_device("auto")[0] == "cuda:0"
+
+
+def test_a_gpu_that_was_asked_for_is_not_replaced(machine):
+    machine(xpu=[gpu("Arc")], mac=True)
+    assert separate.pick_device("xpu")[0] == "xpu:0"
+    assert separate.pick_device("cpu")[0] == "cpu"
+    assert separate.pick_device("mps")[0] == "mps"
+    with pytest.raises(separate.JobError, match="no GPU for cuda"):
+        separate.pick_device("cuda")
+    machine(cuda=[gpu("broken")])
+    with pytest.raises(separate.JobError, match="it is broken") as caught:
+        separate.pick_device("cuda")
+    assert caught.value.code == "no_gpu"
+
+
+def test_trying_out_a_device():
+    assert separate.try_out("cpu") == ""
+    assert separate.try_out("cuda:77") != ""
+
+
+def test_reports_the_device_as_json():
+    process = subprocess.run([sys.executable, "-I", str(SCRIPT), "devices", "cpu"], capture_output=True, text=True, timeout=120)
+    assert process.returncode == 0, process.stderr
+    assert json.loads(process.stdout) == {"type": "devices", "device": "the processor", "problems": []}
+
+
+def test_reports_a_missing_gpu(job):
+    job["device"] = "cuda"
+    import torch
+
+    if torch.cuda.is_available():
+        pytest.skip("this machine has one")
+    code, messages, _ = run(job)
+    assert code == 1 and messages[-1] == {"type": "error", "code": "no_gpu"}
+
+
+def test_announces_a_gpu_before_trying_it(job, monkeypatch):
+    """The parent has to know about it in case that crashes this process."""
+    said = []
+    monkeypatch.setattr(separate, "emit", lambda kind, **fields: said.append((kind, fields)))
+    monkeypatch.setattr(separate, "load_model", lambda job: None)
+
+    def crash(requested):
+        raise SystemExit
+
+    monkeypatch.setattr(separate, "pick_device", crash)
+    with pytest.raises(SystemExit):
+        separate.separate(separate.Job.parse(json.dumps(job | {"device": "auto"})))
+    assert said[-1] == ("device", {"gpu": True})

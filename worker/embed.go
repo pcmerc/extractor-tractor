@@ -9,13 +9,27 @@ import _ "embed"
 //go:embed separate.py
 var Script []byte
 
-// Requirements is the hash-pinned dependency list for the Python environment.
-//
-//go:embed requirements.lock
-var Requirements []byte
+// Hash-pinned dependency lists for the Python environment. They differ in what
+// PyTorch is built for.
+var (
+	// Requirements is for NVIDIA GPUs, and for Macs.
+	//
+	//go:embed requirements.lock
+	Requirements []byte
 
-// RequirementsCPU is the same with a much smaller PyTorch that has no GPU
-// support, for Linux and Windows.
-//
-//go:embed requirements-cpu.lock
-var RequirementsCPU []byte
+	// RequirementsROCm is for AMD GPUs, on Linux.
+	//
+	//go:embed requirements-rocm.lock
+	RequirementsROCm []byte
+
+	// RequirementsXPU is for Intel GPUs, on Linux and Windows.
+	//
+	//go:embed requirements-xpu.lock
+	RequirementsXPU []byte
+
+	// RequirementsCPU has no GPU support and is much smaller, for Linux and
+	// Windows.
+	//
+	//go:embed requirements-cpu.lock
+	RequirementsCPU []byte
+)

@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -114,6 +115,57 @@ func TestFailures(t *testing.T) {
 				t.Error("internal detail in user message")
 			}
 		}
+	}
+}
+
+// Whatever goes wrong on a GPU, the processor can still do it.
+func TestFailingGPU(t *testing.T) {
+	song := enginetest.Song(t, "wav")
+	local := enginetest.New(t, enginetest.GPUCrashes)
+	if _, err := local.Separate(t.Context(), request(t, song), func(engine.Progress) {}); err != nil {
+		t.Errorf("no second attempt on the processor: %v", err)
+	}
+	local.Device = "cuda"
+	if _, err := local.Separate(t.Context(), request(t, song), func(engine.Progress) {}); err == nil {
+		t.Error("a GPU that was asked for was replaced silently")
+	}
+}
+
+func TestFindDevice(t *testing.T) {
+	device, problems, err := enginetest.New(t, enginetest.GPU).FindDevice(t.Context())
+	if err != nil || device != "Fake GPU for auto" || len(problems) != 1 || problems[0] != "Old GPU: too old" {
+		t.Errorf("got %q, %q, %v", device, problems, err)
+	}
+	device, problems, err = enginetest.New(t, enginetest.GPUCrashes).FindDevice(t.Context())
+	if err != nil || device != "Fake GPU for cpu" || len(problems) != 1 || !strings.Contains(problems[0], "failed") {
+		t.Errorf("after a crash: %q, %q, %v", device, problems, err)
+	}
+	local := enginetest.New(t, enginetest.Works)
+	local.Python = "/nowhere/python"
+	if _, _, err := local.FindDevice(t.Context()); engine.Code(err) != engine.CodeNotReady {
+		t.Errorf("without Python: %v", err)
+	}
+}
+
+func TestCompiledCodeIsKeptPrivately(t *testing.T) {
+	local := enginetest.New(t, enginetest.Works)
+	info, err := os.Stat(local.CacheDir)
+	if err != nil || filepath.Dir(local.CacheDir) != local.ModelDir || runtime.GOOS != "windows" && info.Mode().Perm() != 0o700 {
+		t.Errorf("cache in %s: %v, %v", local.CacheDir, info, err)
+	}
+	// Where that isn't possible, it lasts as long as the engine.
+	blocked := local.Settings
+	blocked.CacheDir = filepath.Join(local.Python, "cache") // below a file
+	other, err := engine.NewLocal(blocked)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(other.CacheDir, other.WorkDir) {
+		t.Errorf("cache in %s", other.CacheDir)
+	}
+	other.Close()
+	if entries, _ := os.ReadDir(other.WorkDir); len(entries) != 1 {
+		t.Errorf("left %v behind", entries)
 	}
 }
 

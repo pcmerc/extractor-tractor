@@ -1,0 +1,9 @@
+# Adds an AMD GPU to the engine; the README lists which ones work. The host needs
+# Linux with its amdgpu driver, nothing else.
+# In .env: COMPOSE_FILE=compose.yaml:compose.amd.yaml and RENDER_GROUP
+services:
+  engine:
+    image: ghcr.io/pcmerc/extractor-tractor-engine:${VERSION:-latest}-rocm
+    build: { args: { TORCH: rocm } }
+    devices: [/dev/kfd, /dev/dri]
+    group_add: ["${RENDER_GROUP:?Set RENDER_GROUP in .env, see .env.example}"]

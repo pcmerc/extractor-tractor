@@ -24,7 +24,7 @@ const flag = "__fakepython"
 func Main(m *testing.M) {
 	sandbox.MaybeRunChild()
 	if len(os.Args) > 2 && os.Args[1] == flag {
-		os.Exit(fake(os.Args[2]))
+		os.Exit(fake(os.Args[2], os.Args[3:]))
 	}
 	os.Exit(m.Run())
 }
@@ -36,12 +36,23 @@ const (
 	Fails = "fails"
 	OOM   = "oom"
 	Lies  = "lies" // reports a stem that the model does not have
+	// These have a GPU, and the engine is allowed to use it.
+	GPU        = "gpu"
+	GPUCrashes = "gpu-crashes" // works on the processor only
 )
 
-func fake(mode string) int {
+func fake(mode string, args []string) int {
+	if n := len(args); n > 1 && args[n-2] == "devices" {
+		fmt.Println(`noise from a library`)
+		if mode == GPUCrashes && args[n-1] != "cpu" {
+			crash()
+		}
+		fmt.Printf("{\"type\":\"devices\",\"device\":\"Fake GPU for %s\",\"problems\":[\"Old GPU: too old\"]}\n", args[n-1])
+		return 0
+	}
 	var job struct {
-		Mix, Out string
-		Sources  []string
+		Mix, Out, Device string
+		Sources          []string
 	}
 	line, _ := bufio.NewReader(os.Stdin).ReadBytes('\n')
 	if json.Unmarshal(line, &job) != nil {
@@ -49,8 +60,15 @@ func fake(mode string) int {
 	}
 	fmt.Println(`{"type":"progress","stage":"loading","fraction":0}`)
 	fmt.Println(`noise from a library`)
+	if job.Device == "auto" {
+		fmt.Println(`{"type":"device","gpu":true}`)
+	}
 	fmt.Println(`{"type":"progress","stage":"separating","fraction":0.5}`)
 	switch mode {
+	case GPUCrashes:
+		if job.Device != "cpu" {
+			crash()
+		}
 	case Hangs:
 		time.Sleep(time.Minute)
 	case Fails:
@@ -83,6 +101,13 @@ func fake(mode string) int {
 	return 0
 }
 
+// crash ends the process as a faulty driver might, without a word.
+func crash() {
+	self, _ := os.FindProcess(os.Getpid())
+	self.Kill()
+	time.Sleep(time.Minute)
+}
+
 // New returns a local engine that runs the fake interpreter.
 func New(t *testing.T, mode string) *engine.Local {
 	t.Helper()
@@ -95,7 +120,7 @@ func New(t *testing.T, mode string) *engine.Local {
 	}
 	dir := t.TempDir()
 	python := filepath.Join(dir, "python")
-	script := fmt.Sprintf("#!/bin/sh\nexec '%s' %s %s\n", self, flag, mode)
+	script := fmt.Sprintf("#!/bin/sh\nexec '%s' %s %s \"$@\"\n", self, flag, mode)
 	if err := os.WriteFile(python, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -104,7 +129,13 @@ func New(t *testing.T, mode string) *engine.Local {
 			os.WriteFile(filepath.Join(dir, file.Name), nil, 0o600)
 		}
 	}
-	local, err := engine.NewLocal(python, dir, t.TempDir(), "cpu", 1)
+	device := "cpu"
+	if mode == GPU || mode == GPUCrashes {
+		device = "auto"
+	}
+	local, err := engine.NewLocal(engine.Settings{
+		Python: python, ModelDir: dir, CacheDir: filepath.Join(dir, "cache"), WorkDir: t.TempDir(), Device: device,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

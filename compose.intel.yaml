@@ -1,0 +1,9 @@
+# Adds an Intel GPU to the engine: an Arc, or the one in a Core Ultra. The host
+# needs Linux with its i915 or xe driver, nothing else.
+# In .env: COMPOSE_FILE=compose.yaml:compose.intel.yaml and RENDER_GROUP
+services:
+  engine:
+    image: ghcr.io/pcmerc/extractor-tractor-engine:${VERSION:-latest}-xpu
+    build: { args: { TORCH: xpu } }
+    devices: [/dev/dri]
+    group_add: ["${RENDER_GROUP:?Set RENDER_GROUP in .env, see .env.example}"]
