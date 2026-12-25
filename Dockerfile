@@ -43,6 +43,6 @@ ARG TORCH=cpu
 RUN if [ "$TORCH" = cpu ]; then set -- -cpu; fi; extractor-tractor setup -models=all "$@"
 USER 65532:65532
 EXPOSE 9443
-HEALTHCHECK --interval=30s --timeout=6s --start-period=30s --start-interval=2s CMD ["extractor-tractor", "health", "http://127.0.0.1:9443/v1/health"]
+HEALTHCHECK --interval=30s --timeout=6s --start-period=30s --start-interval=2s CMD ["extractor-tractor", "health", "http://127.0.0.1:9443/healthz"]
 ENTRYPOINT ["extractor-tractor"]
 CMD ["engine", "-addr=0.0.0.0:9443", "-token-file=/token/engine", "-work-dir=/work"]

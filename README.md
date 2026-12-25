@@ -82,9 +82,9 @@ extractor-tractor separate -backend https://gpu-box:9443 -backend-token-file eng
 
 If the certificate comes from your own authority, the client has to know that
 authority: set `SSL_CERT_FILE` to its certificate on Linux, or add it to the
-system's certificates on macOS and Windows. Plain `http` is refused beyond the same machine
-unless you pass `-backend-insecure`, which is meant for private networks and
-VPNs.
+system's certificates on macOS and Windows. Plain `http` is refused beyond the
+same machine unless you pass `-backend-insecure`, which is meant for private
+networks and VPNs.
 
 ## Web application
 
@@ -150,8 +150,9 @@ on again.
 ### Your responsibility
 
 If strangers can use your site, you are responsible for what they upload. Songs
-are private to each user and deleted after a week, which limits the problem but
-doesn't remove it. Consider terms of use and a contact address for complaints.
+are private to each user unless they share them, and deleted after a week, which
+limits the problem but doesn't remove it. Consider terms of use and a contact
+address for complaints.
 
 ## Practice coach
 

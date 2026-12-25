@@ -153,6 +153,15 @@ func TestServerNeedsToken(t *testing.T) {
 	if _, err := engine.NewServer(nil, "short", t.TempDir(), engine.ServerLimits{}); err == nil {
 		t.Error("short token accepted")
 	}
+	// Container health checks have no token, and learn only that it is up.
+	response, err := http.Get(web.URL + "/healthz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if body, _ := io.ReadAll(response.Body); response.StatusCode != http.StatusNoContent || len(body) != 0 {
+		t.Errorf("health check: got %d %q", response.StatusCode, body)
+	}
 }
 
 func post(t *testing.T, url, body string) *http.Response {

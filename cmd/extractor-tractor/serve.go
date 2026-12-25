@@ -245,7 +245,7 @@ func cmdHealth(ctx context.Context, args []string) error {
 		return err
 	}
 	resp.Body.Close()
-	if resp.StatusCode >= 500 {
+	if resp.StatusCode >= 400 {
 		return fmt.Errorf("server answered %s", resp.Status)
 	}
 	return nil

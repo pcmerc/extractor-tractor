@@ -27,8 +27,9 @@ import (
 //	GET    /v1/jobs/{id}/files/{stem}.{ext}     one finished file
 //	DELETE /v1/jobs/{id}                        cancel, or clean up when done
 //	GET    /v1/health                           readiness
+//	GET    /healthz                             whether the server is up
 //
-// Every request needs the shared token. Jobs belong to whoever knows their
+// Everything but /healthz needs the shared token. Jobs belong to whoever knows their
 // random ID, and disappear when their client stops asking about them.
 type Server struct {
 	backend Backend
@@ -114,6 +115,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/jobs/{id}/files/{file}", s.file)
 	mux.HandleFunc("DELETE /v1/jobs/{id}", s.remove)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/healthz" {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 		given, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 		hash := sha256.Sum256([]byte(given))
 		if !ok || subtle.ConstantTimeCompare(hash[:], s.token[:]) != 1 {
