@@ -4,8 +4,9 @@ Splits a song into separate tracks for vocals, drums, bass, guitar, piano and
 everything else, so that you can mute your own part and play along.
 
 - **Web application** with accounts and a practice player: mute, solo and volume
-  for each track, 50 to 150% speed without changing pitch, key changes, looping,
-  count-in, and export of your own backing track.
+  for each track, 50 to 150% speed without changing pitch, key changes, named
+  sections to loop, a speed trainer, a metronome that follows the band, and
+  export of your own backing track.
 - **Sharing**: a private link that lets your bandmates open a song in the player
   and download its tracks.
 - **Command line** for your own files.
@@ -138,6 +139,24 @@ extractor-tractor serve
 
 Then open <http://localhost:8080>.
 
+### Practising
+
+- **Sections:** drag across the tracks to loop a part, then save the loop under
+  a name. A click on the name takes you back to it.
+- **Speed trainer:** plays the loop slowly and speeds it up by itself, for
+  example from 70 to 100%, 5% faster after every second time.
+- **Metronome:** clicks on the beats that were found in the recording, so it
+  stays with a band that speeds up or slows down. If it clicks between the beats
+  or at another tempo than you would, tap along with the song: press T on every
+  beat, a few times.
+- **On all your devices:** sections, volumes, speed and the other settings of
+  your own songs are stored with the song on the server. For songs that someone
+  shared with you, they stay in your browser until you sign out.
+
+Songs that were separated by version 0.2 or older have no beats. The metronome
+then clicks evenly at their tempo, which can drift from the band; upload such a
+song again to change that.
+
 ### On the internet
 
 You need a server with Docker, about 8 GB of memory and 15 GB of disk space (30 GB
@@ -177,7 +196,8 @@ accounts and songs.
 ### Sharing songs
 
 *Share* on a song's page creates a link. Whoever opens it gets the same player
-and can download the tracks, but can't change or delete anything. The link works
+and can download the tracks, but can't change or delete anything, and doesn't
+see your sections and settings. The link works
 until its owner stops sharing or the song is deleted.
 
 By default only people with an account can open links. `SHARING=anyone` in

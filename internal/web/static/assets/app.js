@@ -21,6 +21,7 @@ function drawBar() {
 }
 
 async function signOut() {
+  leave(); // saves what the player still has to save
   await api("POST", "/api/logout").catch(() => {});
   location.hash = "#/";
   location.reload();

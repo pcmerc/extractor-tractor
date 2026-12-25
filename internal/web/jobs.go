@@ -48,6 +48,11 @@ type jobView struct {
 	FirstBeat float64       `json:"first_beat"`
 	Stems     []engine.Stem `json:"stems"`
 	Shared    bool          `json:"shared"`
+
+	// Only when one song is asked for, because they are long.
+	Beats []float64 `json:"beats,omitempty"`
+	// Only for the owner.
+	Practice *practice `json:"practice,omitempty"`
 }
 
 func (s *Server) view(r *http.Request, job store.Job) (jobView, error) {
@@ -161,7 +166,7 @@ func (s *Server) deleteShare(w http.ResponseWriter, r *http.Request, user store.
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *Server) getJob(source jobSource) http.HandlerFunc {
+func (s *Server) getJob(source jobSource, own bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		job, ok := source(w, r)
 		if !ok {
@@ -171,6 +176,14 @@ func (s *Server) getJob(source jobSource) http.HandlerFunc {
 		if err != nil {
 			internal(w, r, err)
 			return
+		}
+		view.Beats = job.Result.Beats
+		// Behind a link, nobody learns how the owner practises.
+		if own && job.State == store.Done {
+			if view.Practice, err = s.practice(r, job); err != nil {
+				internal(w, r, err)
+				return
+			}
 		}
 		httpx.JSON(w, http.StatusOK, view)
 	}
@@ -199,17 +212,22 @@ func cleanTitle(name string) string {
 	if ext := filepath.Ext(name); len(ext) > 1 && len(ext) <= 5 {
 		name = strings.TrimSuffix(name, ext)
 	}
-	// Control and formatting characters can hide or reverse text.
-	name = strings.Join(strings.FieldsFunc(name, func(r rune) bool {
-		return unicode.IsSpace(r) || unicode.In(r, unicode.Cc, unicode.Cf, unicode.Co, unicode.Zl, unicode.Zp)
-	}), " ")
-	if runes := []rune(name); len(runes) > 120 {
-		name = strings.TrimSpace(string(runes[:120]))
-	}
-	if name == "" {
+	if name = cleanText(name, 120); name == "" {
 		return "Untitled"
 	}
 	return name
+}
+
+// cleanText turns something a user wrote into one line of at most limit
+// characters, without any that can hide or reverse text.
+func cleanText(text string, limit int) string {
+	text = strings.Join(strings.FieldsFunc(strings.ToValidUTF8(text, ""), func(r rune) bool {
+		return unicode.IsSpace(r) || unicode.In(r, unicode.Cc, unicode.Cf, unicode.Co, unicode.Zl, unicode.Zp)
+	}), " ")
+	if runes := []rune(text); len(runes) > limit {
+		text = strings.TrimSpace(string(runes[:limit]))
+	}
+	return text
 }
 
 // fileName makes a title usable as a file name on the user's computer.

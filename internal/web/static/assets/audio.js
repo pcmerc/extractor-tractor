@@ -1,15 +1,22 @@
-// Plays the stems of one song in sync, with speed, key, loop and count-in.
+// Plays the stems of one song in sync, with speed, key, loop, count-in,
+// metronome and speed trainer.
 //
 //   stems -> one volume each -> sum -+-> straight through ----+-> output
 //                                    +-> pitch shifter -------+
+//
+//   clicks -> their volume -> output
 //
 // Speed comes from playing the recordings faster or slower, which also changes
 // their pitch; the shifter then puts the pitch right. At normal speed and key
 // the shifter is left out completely, so nothing touches the sound.
 import SignalsmithStretch from "./vendor/signalsmith-stretch-1.3.2.mjs";
-import { countIn, gains, pitchCorrection, songPosition } from "./math.js";
+import { countIn, gains, heardBeats, nextSpeed, passes, pitchCorrection, songPosition } from "./math.js";
 
 const RATE = 44100;
+// How many seconds of clicks are planned in advance. Browsers slow the timers of
+// hidden pages down to one call a second.
+const AHEAD = 1.5;
+const FADE = 0.005;
 // Load the worklet from its own file. By default the library builds it from a
 // string, which the page's security policy rightly forbids.
 SignalsmithStretch.moduleUrl = new URL("./vendor/signalsmith-stretch-1.3.2.mjs", import.meta.url).href;
@@ -17,6 +24,17 @@ SignalsmithStretch.moduleUrl = new URL("./vendor/signalsmith-stretch-1.3.2.mjs",
 async function makeShifter(context) {
   const node = await SignalsmithStretch(context, { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [2] });
   return { node, latency: await node.latency() };
+}
+
+function beep(context, output, when, accent) {
+  const tone = new OscillatorNode(context, { frequency: accent ? 1760 : 1320 });
+  const envelope = new GainNode(context, { gain: 0 });
+  envelope.gain.setValueAtTime(1, when);
+  envelope.gain.exponentialRampToValueAtTime(0.002, when + 0.05);
+  tone.connect(envelope).connect(output);
+  tone.start(when);
+  tone.stop(when + 0.06);
+  return tone;
 }
 
 // The part of the graph that playing and exporting share.
@@ -37,7 +55,6 @@ class Graph {
       return volume;
     });
     this.sources = [];
-    this.clicks = [];
   }
 
   setVolumes(levels, soft) {
@@ -62,33 +79,19 @@ class Graph {
     });
   }
 
-  click(when, accent) {
-    if (when < 0) return;
-    const tone = new OscillatorNode(this.context, { frequency: accent ? 1760 : 1320 });
-    const envelope = new GainNode(this.context, { gain: 0 });
-    envelope.gain.setValueAtTime(0.5, when);
-    envelope.gain.exponentialRampToValueAtTime(0.001, when + 0.05);
-    tone.connect(envelope).connect(this.output);
-    tone.start(when);
-    tone.stop(when + 0.06);
-    this.clicks.push(tone);
-  }
-
-  stop() {
-    for (const node of [...this.sources, ...this.clicks]) {
-      try {
-        node?.stop();
-        node?.disconnect();
-      } catch {
-        // It had not started, or had already ended.
-      }
-    }
-    this.sources = [];
-    this.clicks = [];
+  // Becomes silent or audible just before time `when`.
+  fade(when, audible) {
+    const { gain } = this.output;
+    gain.value = audible ? 0 : 1;
+    gain.setValueAtTime(audible ? 0 : 1, when - FADE);
+    gain.linearRampToValueAtTime(audible ? 1 : 0, when);
   }
 
   disconnect() {
-    this.stop();
+    for (const source of this.sources) {
+      source?.stop(); // or a loop would go on unheard for ever
+      source?.disconnect();
+    }
     this.output.disconnect();
     this.sum.disconnect();
     this.shifter?.node.disconnect(); // it is used again by the next graph
@@ -97,7 +100,8 @@ class Graph {
 
 export class Player {
   // `state` is shared with the page: {tracks, rate, semitones, loop, loopOn,
-  // beats, bpm, firstBeat}.
+  // beats, grid, metronome, click, trainer: {on, to, step, every}}. The speed
+  // trainer changes `rate`; everything else is only read.
   constructor(duration, state) {
     this.duration = duration;
     this.state = state;
@@ -106,6 +110,16 @@ export class Player {
     this.offset = 0;
     this.playing = false;
     this.token = 0;
+    this.shifters = [];
+    // What is playing now and, shortly before the speed trainer goes on, what
+    // comes next. The pitch shifter can't change at an exact moment in the
+    // future, so every speed gets a graph of its own.
+    this.runs = []; // {graph, anchor: {offset, heard, rate, loop, passes}}
+    this.passes = 0; // of the loop at this speed, before `offset`
+    this.clicks = []; // {time, tone, lead}
+    this.clickVolume = this.context.createGain();
+    this.clickVolume.connect(this.context.destination);
+    this.applyClick();
   }
 
   async load(index, url, signal) {
@@ -126,95 +140,211 @@ export class Player {
 
   get position() {
     if (!this.playing) return this.offset;
-    return songPosition(this.anchor.offset, this.context.currentTime - this.anchor.heard, this.anchor.rate, this.anchor.loop, this.duration);
+    this.advance();
+    const { offset, heard, rate, loop } = this.runs[0].anchor;
+    return songPosition(offset, this.context.currentTime - heard, rate, loop, this.duration);
+  }
+
+  // How often the loop has been played at this speed.
+  get passesDone() {
+    if (!this.playing) return this.passes;
+    this.advance();
+    const { offset, heard, rate, loop, passes: before } = this.runs[0].anchor;
+    return before + passes(offset, this.context.currentTime - heard, rate, loop);
   }
 
   // Beats left before the music starts, or 0.
   get counting() {
-    if (!this.playing) return 0;
     const now = this.context.currentTime;
-    return this.anchor.heard > now ? this.anchor.clicks.filter((time) => time > now - 0.05).length : 0;
+    return this.playing && this.runs[0].anchor.heard > now ? this.clicks.filter((click) => click.lead && click.time > now - 0.05).length : 0;
   }
 
   async play({ count = true } = {}) {
     const token = ++this.token;
     await this.context.resume();
-    const shifted = this.needsShifter;
-    if (shifted && !this.shifter) this.shifter = await makeShifter(this.context);
+    const wanted = this.state.trainer.on ? 2 : this.needsShifter ? 1 : 0;
+    while (this.shifters.length < wanted) this.shifters.push(await makeShifter(this.context));
     if (token !== this.token) return; // paused or changed while waiting
 
-    this.graph?.disconnect();
-    this.graph = new Graph(this.context, this.buffers, shifted ? this.shifter : null);
-    this.graph.setVolumes(gains(this.state.tracks));
-
-    const { rate, semitones, beats, bpm, firstBeat } = this.state;
+    this.clear();
+    const { rate, semitones, beats, grid } = this.state;
     const loop = this.activeLoop;
     if (loop && this.offset >= loop.end) this.offset = loop.start;
     if (!loop && this.offset >= this.duration - 0.05) this.offset = 0;
-    const lead = countIn({ position: this.offset, bpm, firstBeat, beats: count ? beats : 0, rate });
-    const heard = this.context.currentTime + Math.max(0.05 + this.graph.latency, 0.1 + lead.wait);
-    this.graph.start(heard - this.graph.latency, { offset: this.offset, rate, semitones, loop });
-    const clicks = lead.clicks.map((time) => heard + time);
-    clicks.forEach((time, i) => this.graph.click(time, i === 0));
-    this.anchor = { offset: this.offset, heard, rate, loop, clicks };
+    const graph = new Graph(this.context, this.buffers, this.needsShifter ? this.shifters[0] : null);
+    graph.setVolumes(gains(this.state.tracks));
+    const lead = countIn({ position: this.offset, grid, count: count ? beats : 0, rate });
+    const heard = this.context.currentTime + Math.max(0.05 + graph.latency, 0.1 + lead.wait);
+    graph.start(heard - graph.latency, { offset: this.offset, rate, semitones, loop });
+    this.runs = [{ graph, anchor: { offset: this.offset, heard, rate, loop, passes: this.passes } }];
+    lead.clicks.forEach((time, i) => this.click(heard + time, { accent: i === 0, lead: true }));
+    this.clicked = heard - 0.001;
     this.playing = true;
+    this.timer = setInterval(() => this.plan(), 250);
+    this.plan();
+  }
+
+  // Goes over to the next run once it is heard.
+  advance() {
+    while (this.runs[1]?.anchor.heard <= this.context.currentTime) {
+      this.runs.shift().graph.disconnect();
+      this.state.rate = this.runs[0].anchor.rate;
+    }
+  }
+
+  // Prepares what will be heard soon.
+  plan() {
+    this.advance();
+    this.planStep();
+    if (!this.state.metronome) return;
+    const now = this.context.currentTime;
+    this.runs.forEach(({ anchor }, i) => {
+      const until = Math.min(now + AHEAD, this.runs[i + 1]?.anchor.heard - 0.001 || Infinity);
+      for (const time of heardBeats(this.state.grid, anchor, this.clicked, until, this.duration)) {
+        if (time > now && !(time - this.clicks.at(-1)?.time < 0.08)) this.click(time);
+      }
+      this.clicked = Math.max(this.clicked, until);
+    });
+  }
+
+  // The next step of the speed trainer: when the loop has been played often
+  // enough, a faster run takes over exactly where it starts again.
+  planStep() {
+    const { trainer, semitones, tracks } = this.state;
+    const { graph: current, anchor } = this.runs[0];
+    const { loop } = anchor;
+    if (!trainer.on || this.runs.length > 1 || !loop || anchor.offset >= loop.end || anchor.rate >= trainer.to) return;
+    const rate = nextSpeed(anchor.rate, trainer);
+    const shifter = rate !== 1 || semitones !== 0 ? this.shifters.find((one) => one !== current.shifter) : null;
+    if (shifter === undefined) return;
+    const now = this.context.currentTime;
+    const pass = (loop.end - loop.start) / anchor.rate;
+    let heard = anchor.heard + (loop.end - anchor.offset) / anchor.rate + Math.max(0, trainer.every - anchor.passes - 1) * pass;
+    // The shifter needs a moment to let go of what it played last.
+    const earliest = now + (shifter?.latency ?? 0) + 0.3;
+    if (heard < earliest) heard += Math.ceil((earliest - heard) / pass) * pass;
+    // Later than the clicks are planned, so that they know the new speed.
+    if (heard > now + AHEAD + 1) return;
+    const graph = new Graph(this.context, this.buffers, shifter);
+    graph.setVolumes(gains(tracks));
+    graph.fade(heard, true);
+    current.fade(heard, false);
+    graph.start(heard - graph.latency, { offset: loop.start, rate, semitones, loop });
+    this.runs.push({ graph, anchor: { offset: loop.start, heard, rate, loop, passes: 0 } });
+    this.dropClicks(heard - 0.001);
+  }
+
+  click(time, { accent = false, lead = false } = {}) {
+    this.clicks = this.clicks.filter((click) => click.time > this.context.currentTime - 1);
+    this.clicks.push({ time, lead, tone: beep(this.context, this.clickVolume, time, accent) });
+  }
+
+  // Forgets the clicks of the metronome from time `from` on.
+  dropClicks(from) {
+    this.clicks = this.clicks.filter((click) => {
+      if (click.lead || click.time < from) return true;
+      click.tone.disconnect();
+      return false;
+    });
+    this.clicked = Math.min(this.clicked, from);
+  }
+
+  clear() {
+    clearInterval(this.timer);
+    this.runs.forEach(({ graph }) => graph.disconnect());
+    this.clicks.forEach(({ tone }) => tone.disconnect());
+    this.runs = [];
+    this.clicks = [];
   }
 
   pause() {
     this.token++;
     if (!this.playing) return;
-    this.offset = this.position;
+    this.remember();
     this.playing = false;
-    this.graph.stop();
+    this.clear();
+  }
+
+  remember() {
+    this.passes = this.passesDone;
+    this.offset = this.position;
   }
 
   // Continues from the same place with changed settings.
   async restart() {
     if (!this.playing) return;
-    this.offset = this.position;
+    this.remember();
     await this.play({ count: false });
   }
 
   async seek(position) {
+    if (this.playing) this.remember();
     this.offset = Math.min(Math.max(position, 0), this.duration);
     if (this.playing) await this.play({ count: false });
   }
 
+  // Starts counting the passes of the loop again.
+  forgetPasses() {
+    if (this.playing) this.runs[0].anchor.passes -= this.passesDone;
+    this.passes = 0;
+  }
+
   applyVolumes() {
-    this.graph?.setVolumes(gains(this.state.tracks), true);
+    this.runs.forEach(({ graph }) => graph.setVolumes(gains(this.state.tracks), true));
+  }
+
+  // Metronome on or off, and the volume of all clicks.
+  applyClick() {
+    this.clickVolume.gain.value = this.state.click ** 2;
+    if (!this.playing) return;
+    this.dropClicks(this.context.currentTime);
+    this.clicked = Math.max(this.context.currentTime + 0.02, this.runs[0].anchor.heard - 0.001);
+    this.plan();
   }
 
   // Speed and key. Without a restart when the shifter is already running, so
   // that dragging the slider sounds smooth.
   async applyPitch() {
     if (!this.playing) return;
-    if (this.needsShifter !== Boolean(this.graph.shifter) || this.counting) return this.restart();
-    if (!this.graph.shifter) return;
+    this.advance();
+    const { graph, anchor } = this.runs[0];
+    if (this.needsShifter !== Boolean(graph.shifter) || this.counting || this.runs.length > 1) return this.restart();
+    if (!graph.shifter) return;
     const { rate, semitones } = this.state;
     const when = this.context.currentTime + 0.02;
-    const heard = when + this.graph.latency;
-    const { anchor } = this;
-    const offset = songPosition(anchor.offset, heard - anchor.heard, anchor.rate, anchor.loop, this.duration);
-    this.graph.sources.forEach((source) => source?.playbackRate.setValueAtTime(rate, when));
-    this.graph.shifter.node.schedule({ active: true, outputTime: heard, output: heard, semitones: pitchCorrection(rate, semitones) });
+    const heard = when + graph.latency;
+    const elapsed = heard - anchor.heard;
+    const offset = songPosition(anchor.offset, elapsed, anchor.rate, anchor.loop, this.duration);
+    graph.sources.forEach((source) => source?.playbackRate.setValueAtTime(rate, when));
+    graph.shifter.node.schedule({ active: true, outputTime: heard, output: heard, semitones: pitchCorrection(rate, semitones) });
     // Until the change is heard, the position is slightly ahead: not noticeable.
-    this.anchor = { ...anchor, offset, heard, rate };
+    this.runs[0].anchor = { ...anchor, offset, heard, rate, passes: anchor.passes + passes(anchor.offset, elapsed, anchor.rate, anchor.loop) };
+    this.dropClicks(heard);
+    this.plan();
   }
 
   // Renders the current mix, or only the loop, to a stereo buffer.
   async render({ loopOnly, count }) {
-    const { rate, semitones, beats, bpm, firstBeat, loop, tracks } = this.state;
+    const { rate, semitones, beats, grid, metronome, click, loop, tracks } = this.state;
     const offset = loopOnly && loop ? loop.start : 0;
     const length = loopOnly && loop ? loop.end - loop.start : this.duration;
-    const lead = countIn({ position: offset, bpm, firstBeat, beats: count ? beats : 0, rate });
+    const lead = countIn({ position: offset, grid, count: count ? beats : 0, rate });
     const total = lead.wait + length / rate + 0.05;
 
-    const probe = this.needsShifter ? (this.shifter ??= await makeShifter(this.context)).latency : 0;
+    if (this.needsShifter && !this.shifters.length) this.shifters.push(await makeShifter(this.context));
+    const probe = this.needsShifter ? this.shifters[0].latency : 0;
     const context = new OfflineAudioContext(2, Math.ceil((total + probe) * RATE), RATE);
     const graph = new Graph(context, this.buffers, this.needsShifter ? await makeShifter(context) : null);
     graph.setVolumes(gains(tracks));
     graph.start(lead.wait, { offset, rate, semitones, loop: null, length });
-    lead.clicks.forEach((time, i) => graph.click(graph.latency + lead.wait + time, i === 0));
+    const heard = graph.latency + lead.wait;
+    const clickVolume = new GainNode(context, { gain: click ** 2 });
+    clickVolume.connect(context.destination);
+    lead.clicks.forEach((time, i) => beep(context, clickVolume, heard + time, i === 0));
+    if (metronome) {
+      const anchor = { offset, heard, rate, loop: null };
+      heardBeats(grid, anchor, heard - 0.001, heard + length / rate - 0.001, this.duration).forEach((time) => beep(context, clickVolume, time, false));
+    }
     const rendered = await context.startRendering();
     // Cut off the silence that the shifter puts first.
     const skip = Math.round(graph.latency * RATE);
@@ -225,7 +355,7 @@ export class Player {
   async close() {
     this.token++;
     this.playing = false;
-    this.graph?.disconnect();
+    this.clear();
     this.buffers = [];
     await this.context.close();
   }

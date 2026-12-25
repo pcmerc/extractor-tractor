@@ -14,38 +14,11 @@ import numpy as np
 import pytest
 
 import separate
+from test_analyze import clicks
 
 RATE = separate.SAMPLE_RATE
 SCRIPT = Path(separate.__file__)
 SOURCES = ["drums", "bass", "other", "vocals", "guitar", "piano"]
-
-
-def click_track(bpm: float, first: float, seconds: float, noise: float = 0.0) -> np.ndarray:
-    rng = np.random.default_rng(1)
-    audio = rng.normal(0, noise, int(seconds * RATE)).astype(np.float32) if noise else np.zeros(int(seconds * RATE), np.float32)
-    hit = (rng.normal(0, 0.5, RATE // 20) * np.exp(-np.linspace(0, 8, RATE // 20))).astype(np.float32)
-    time = first
-    while int(time * RATE) + len(hit) < len(audio):
-        start = int(time * RATE)
-        audio[start : start + len(hit)] += hit
-        time += 60 / bpm
-    return audio
-
-
-@pytest.mark.parametrize("bpm,first", [(72, 0.3), (96.5, 0.1), (120, 0.0), (128, 0.21), (174, 0.05)])
-def test_tempo_of_click_track(bpm, first):
-    found = separate.estimate_tempo(click_track(bpm, first, 60, noise=0.002))
-    assert found is not None
-    tempo, beat = found
-    assert min(abs(tempo - bpm * factor) for factor in (0.5, 1, 2)) < 0.3
-    period = 60 / tempo
-    distance = (beat - first) % (60 / bpm)
-    assert min(distance, period - distance, abs(60 / bpm - distance)) < 0.03
-
-
-def test_no_tempo_in_silence_or_short_audio():
-    assert separate.estimate_tempo(np.zeros(RATE * 30, np.float32)) is None
-    assert separate.estimate_tempo(click_track(120, 0, 2)) is None
 
 
 def tiny_model(path: Path, klass: str = separate.ALLOWED_CLASS) -> str:
@@ -80,7 +53,7 @@ def run(job: dict) -> tuple[int, list[dict], str]:
 def job(tmp_path):
     weights = tmp_path / "tiny.safetensors"
     digest = tiny_model(weights)
-    mix = np.repeat(click_track(120, 0.1, 5, noise=0.05)[:, None], 2, axis=1)
+    mix = np.repeat(clicks(np.arange(0.1, 5, 0.5), 5, noise=0.05)[:, None], 2, axis=1)
     (tmp_path / "mix.f32").write_bytes(mix.astype("<f4").tobytes())
     (tmp_path / "out").mkdir()
     return {

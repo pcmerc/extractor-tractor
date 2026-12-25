@@ -147,16 +147,17 @@ func (s *Server) routes(assets fs.FS) http.Handler {
 	mux.HandleFunc("POST /api/account/delete", s.signedIn(s.postDeleteAccount))
 	mux.HandleFunc("GET /api/jobs", s.signedIn(s.getJobs))
 	mux.HandleFunc("POST /api/jobs", s.signedIn(s.postJob))
-	mux.HandleFunc("GET /api/jobs/{id}", s.getJob(s.ownJob))
+	mux.HandleFunc("GET /api/jobs/{id}", s.getJob(s.ownJob, true))
 	mux.HandleFunc("DELETE /api/jobs/{id}", s.signedIn(s.deleteJob))
 	mux.HandleFunc("GET /api/jobs/{id}/stems/{file}", s.getStem(s.ownJob))
 	mux.HandleFunc("GET /api/jobs/{id}/archive", s.getArchive(s.ownJob))
+	mux.HandleFunc("PATCH /api/jobs/{id}/practice", s.signedIn(s.patchPractice))
 	mux.HandleFunc("POST /api/jobs/{id}/coach", s.signedIn(s.postCoach))
 
 	if s.config.Sharing != SharingOff {
 		mux.HandleFunc("POST /api/jobs/{id}/share", s.signedIn(s.postShare))
 		mux.HandleFunc("DELETE /api/jobs/{id}/share", s.signedIn(s.deleteShare))
-		mux.HandleFunc("GET /api/shared/{secret}", s.getJob(s.sharedJob))
+		mux.HandleFunc("GET /api/shared/{secret}", s.getJob(s.sharedJob, false))
 		mux.HandleFunc("GET /api/shared/{secret}/stems/{file}", s.getStem(s.sharedJob))
 		mux.HandleFunc("GET /api/shared/{secret}/archive", s.getArchive(s.sharedJob))
 	}

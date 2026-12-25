@@ -97,7 +97,7 @@ func fake(mode string, args []string) int {
 		}
 		stems = append(stems, engine.Stem{Name: name, LevelDB: level})
 	}
-	json.NewEncoder(os.Stdout).Encode(map[string]any{"type": "result", "stems": stems, "bpm": 120, "first_beat": 0.25})
+	json.NewEncoder(os.Stdout).Encode(map[string]any{"type": "result", "stems": stems, "bpm": 120, "first_beat": 0.25, "beats": []float64{0.25, 0.75, 1.25, 1.75, 2.25, 2.75}})
 	return 0
 }
 

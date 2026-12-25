@@ -54,6 +54,9 @@ as if it were already taken over.
   one song, by default only to people who are signed in, and ends when the owner
   stops sharing, makes a new link, deletes the song or is blocked. Anyone who may
   open a link can also pass it on.
+- Settings and section names that a browser sends to be remembered are checked
+  value by value, and only what was understood is stored. Links to a shared song
+  don't show them.
 - Sign-in, registration, uploads, storage, daily use and the queue are limited.
 - https is required except on the same machine.
 - Songs are deleted on schedule, and at once when the user or the account is

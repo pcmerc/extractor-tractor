@@ -32,6 +32,12 @@ from typing import Any
 
 import numpy as np
 
+# Python runs isolated from the folder it was started in, and so doesn't look for
+# analyze.py by itself. Last in line, this folder can't replace a library.
+sys.path.append(str(Path(__file__).resolve().parent))
+
+import analyze  # noqa: E402
+
 SAMPLE_RATE = 44100
 CHANNELS = 2
 # Peaks above this are scaled down, by the same amount for every stem, so that
@@ -98,81 +104,6 @@ def exit_when_parent_dies() -> None:
         os._exit(3)
 
     threading.Thread(target=watch, daemon=True).start()
-
-
-# --------------------------------------------------------------------------
-# Tempo
-
-
-def estimate_tempo(audio: np.ndarray, rate: int = SAMPLE_RATE) -> tuple[float, float] | None:
-    """Estimate (beats per minute, time of the first beat in seconds).
-
-    `audio` is mono. Works best on the drum stem. Returns None when there is no
-    clear pulse. Like every tempo estimator this can land on half or double the
-    tempo a person would tap, so the player lets the user correct it.
-    """
-    hop, window = 512, 2048
-    if len(audio) < rate * 4:
-        return None
-
-    # Onset strength: how much each band's energy rises from frame to frame.
-    frames = 1 + (len(audio) - window) // hop
-    hann = np.hanning(window).astype(np.float32)
-    bands = np.unique(np.geomspace(1, window // 2, 40).astype(int))
-    levels = np.empty((frames, len(bands)), dtype=np.float32)
-    for start in range(0, frames, 2048):
-        stop = min(start + 2048, frames)
-        index = np.arange(window)[None, :] + hop * np.arange(start, stop)[:, None]
-        spectrum = np.abs(np.fft.rfft(audio[index] * hann, axis=1))
-        levels[start:stop] = np.add.reduceat(spectrum, bands, axis=1)
-    onset = np.maximum(np.diff(np.log1p(levels), axis=0), 0).mean(axis=1)
-    fps = rate / hop
-
-    # Remove slow loudness changes so that only the pulse remains.
-    width = int(fps) | 1
-    onset = np.maximum(onset - np.convolve(onset, np.ones(width) / width, mode="same"), 0)
-    if onset.max() < 1e-3:
-        return None
-
-    # Autocorrelation shows which beat spacings repeat.
-    size = 2 ** int(np.ceil(np.log2(2 * len(onset))))
-    spectrum = np.fft.rfft(onset, size)
-    correlation = np.fft.irfft(spectrum * np.conj(spectrum), size)[: len(onset)]
-    correlation /= correlation[0]
-
-    tempos = np.arange(50.0, 210.0, 0.1)
-    lags = 60.0 * fps / tempos
-    positions = np.arange(len(correlation))
-    score = np.zeros_like(tempos)
-    for multiple in (1, 2, 4):
-        score += np.interp(lags * multiple, positions, correlation, right=0.0)
-    # Prefer tempos near 120, about an octave wide, to settle half and double.
-    score *= np.exp(-0.5 * (np.log2(tempos / 120.0) / 0.9) ** 2)
-    best = int(np.argmax(score))
-    if score[best] < 0.15:
-        return None
-    rough = tempos[best]
-
-    # Refine tempo and phase together: slide a comb of beats over the onsets.
-    # Judging against the whole song pins the tempo down far better than one lag.
-    times = np.arange(len(onset)) / fps
-    duration = times[-1]
-    best_fit = (-1.0, rough, 0.0)
-    for tempo in np.arange(rough * 0.985, rough * 1.015, max(0.01, rough**2 * 0.01 / (60 * duration))):
-        period = 60.0 / tempo
-        phase = (times % period) / period
-        histogram, _ = np.histogram(phase, bins=48, range=(0, 1), weights=onset)
-        smooth = histogram + 0.5 * (np.roll(histogram, 1) + np.roll(histogram, -1))
-        peak = int(np.argmax(smooth))
-        if smooth[peak] > best_fit[0]:
-            best_fit = (float(smooth[peak]), float(tempo), (peak + 0.5) / 48 * period)
-    _, tempo, first_beat = best_fit
-
-    # np.diff compares frame n with n+1, and an onset is seen once it is well
-    # inside the window, so the sound itself starts a little later than `times`.
-    period = 60.0 / tempo
-    first_beat = (first_beat + (hop + window / 2) / rate) % period
-    return round(tempo, 2), round(first_beat, 4)
 
 
 # --------------------------------------------------------------------------
@@ -365,7 +296,7 @@ def separate(job: Job) -> None:
 
     emit("progress", stage="writing", fraction=0.0)
     result: list[dict[str, Any]] = []
-    tempo = None
+    rhythm = None
     for name, stem in zip(model.sources, stems):
         rms = float(stem.square().mean().sqrt()) / gain
         result.append(
@@ -378,16 +309,18 @@ def separate(job: Job) -> None:
         )
         stem.T.contiguous().numpy().astype("<f4", copy=False).tofile(job.out / f"{name}.f32")
         if name == "drums" and result[-1]["level_db"] > -30:
-            tempo = estimate_tempo(stem.mean(0).numpy())
-    if tempo is None:
-        tempo = estimate_tempo(mix.mean(0).numpy())
+            rhythm = analyze.find_beats(stem.mean(0).numpy(), SAMPLE_RATE)
+    if rhythm is None:
+        rhythm = analyze.find_beats(mix.mean(0).numpy(), SAMPLE_RATE)
+    bpm, beats = rhythm or (None, [])
 
     emit(
         "result",
         stems=result,
         gain=round(gain, 6),
-        bpm=tempo[0] if tempo else None,
-        first_beat=tempo[1] if tempo else None,
+        bpm=bpm,
+        first_beat=beats[0] if beats else None,
+        beats=beats,
     )
 
 

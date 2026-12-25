@@ -160,6 +160,9 @@ dialog::backdrop { background: rgb(0 0 0 / .5); }
 .control output { font-weight: 600; min-width: 4.2rem; text-align: center; font-variant-numeric: tabular-nums; }
 .control input[type=range] { width: 11rem; }
 .control input[type=number] { width: 5.5rem; }
+.control input[type=number].short { width: 4rem; padding-inline: .5rem; }
+.control input[type=range].short { width: 6rem; }
+.section { font-weight: 400; border-radius: 99px; max-width: 16rem; overflow: hidden; }
 .loop-text { color: var(--soft); padding-left: .3rem; font-variant-numeric: tabular-nums; }
 
 .tracks { position: relative; border-top: 1px solid var(--line); }

@@ -54,7 +54,13 @@ type Result struct {
 	// BPM and FirstBeat (in seconds) are zero when no clear pulse was found.
 	BPM       float64 `json:"bpm"`
 	FirstBeat float64 `json:"first_beat"`
+	// Beats are the times of all beats, in order. Older engines send none.
+	Beats []float64 `json:"beats,omitempty"`
 }
+
+// maxResult limits how much is read from another process or machine for one
+// result, in bytes. The beats of a song of an hour take about 100 KB.
+const maxResult = 1 << 20
 
 // Stem describes one separated instrument.
 type Stem struct {
@@ -79,6 +85,13 @@ func (r Result) validate(model catalog.Model) error {
 	}
 	if !finite(r.Seconds, 0, 86400) || !finite(r.BPM, 0, 1000) || !finite(r.FirstBeat, 0, 60) {
 		return errors.New("result out of range")
+	}
+	last := -1.0
+	for _, beat := range r.Beats {
+		if !finite(beat, 0, 86400) || beat <= last {
+			return errors.New("beats out of order")
+		}
+		last = beat
 	}
 	return nil
 }

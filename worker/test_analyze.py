@@ -1,0 +1,52 @@
+"""Tests for analyze.py, with sounds whose beats are known."""
+
+import numpy as np
+import pytest
+
+import analyze
+
+RATE = 44100
+
+
+def clicks(times, seconds: float, noise: float = 0.002) -> np.ndarray:
+    rng = np.random.default_rng(1)
+    audio = rng.normal(0, noise, int(seconds * RATE)).astype(np.float32) if noise else np.zeros(int(seconds * RATE), np.float32)
+    hit = (rng.normal(0, 0.5, RATE // 20) * np.exp(-np.linspace(0, 8, RATE // 20))).astype(np.float32)
+    for time in times:
+        part = audio[int(time * RATE) :][: len(hit)]
+        part += hit[: len(part)]
+    return audio
+
+
+def distances(found, beats) -> np.ndarray:
+    """How far each true beat is from the nearest one that was found."""
+    return np.abs(np.subtract.outer(np.array(beats), np.array(found))).min(axis=1)
+
+
+@pytest.mark.parametrize("bpm,first", [(72, 0.3), (96.5, 0.1), (120, 0.0), (128, 0.21), (174, 0.05)])
+def test_steady_beats(bpm, first):
+    beats = np.arange(first, 60, 60 / bpm)
+    tempo, found = analyze.find_beats(clicks(beats, 60), RATE)
+    assert min(abs(tempo - bpm * factor) for factor in (0.5, 1, 2)) < 0.3
+    # At half the tempo, every other beat is enough.
+    assert distances(beats, [beat for beat in found if beat < 59]).max() < 0.03
+    assert abs(len(found) - 60 * tempo / 60) <= 2
+
+
+def test_beats_follow_a_band_that_speeds_up():
+    beats = np.cumsum(60 / np.linspace(100, 112, 100))
+    _, found = analyze.find_beats(clicks(beats, beats[-1] + 1), RATE)
+    assert np.mean(distances(found, beats) < 0.05) > 0.95
+
+
+def test_beats_go_on_while_nobody_plays():
+    beats = np.arange(4, 56, 0.5)
+    played = beats[(beats < 25) | (beats > 33)]
+    _, found = analyze.find_beats(clicks(played, 60), RATE)
+    assert distances(found, np.arange(0.5, 59.5, 0.5)).max() < 0.05
+    assert np.diff(found).min() > 0.4 and found[0] >= 0 and found[-1] < 60
+
+
+def test_no_beats_in_silence_or_short_audio():
+    assert analyze.find_beats(np.zeros(RATE * 30, np.float32), RATE) is None
+    assert analyze.find_beats(clicks(np.arange(0, 2, 0.5), 2), RATE) is None

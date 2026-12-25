@@ -22,17 +22,96 @@ export function songPosition(offset, elapsed, rate, loop, duration) {
 // shift that undoes that and then applies the key change.
 export const pitchCorrection = (rate, semitones) => semitones - 12 * Math.log2(rate);
 
+// How often the loop has started over, `elapsed` seconds after starting at `offset`.
+export function passes(offset, elapsed, rate, loop) {
+  if (!loop || offset >= loop.end) return 0;
+  return Math.max(0, Math.floor((offset + elapsed * rate - loop.end) / (loop.end - loop.start)) + 1);
+}
+
+// The speed after `rate` when practising from slow to fast.
+export const nextSpeed = (rate, { to, step }) => Math.min(to, Math.round((rate + step) * 100) / 100);
+
+// The index of the first number that is not below `value`, in a sorted list.
+function firstFrom(list, value) {
+  let low = 0;
+  let high = list.length;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (list[middle] < value) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+}
+
+// The times of all beats in the song.
+//
+// `beats` and `bpm` are what the engine found; there are none for songs from an
+// older engine. `wanted` is the tempo that the user chose. As long as that is
+// the one that was found, or half or double, the beats follow the band when it
+// speeds up or slows down. For any other tempo they are evenly spaced.
+//
+// `tapped` is a moment at which the user tapped a beat, or null. It decides
+// which beats to take when there are several ways.
+export function beatGrid({ beats, bpm, firstBeat, wanted, tapped, duration }) {
+  if (!wanted) return [];
+  const close = (ratio) => beats?.length > 1 && Math.abs(wanted / (bpm * ratio) - 1) < 0.015;
+  const between = () => beats.slice(1).map((beat, i) => (beat + beats[i]) / 2);
+  const nearest = (...grids) => {
+    if (tapped === null || tapped === undefined) return grids[0];
+    const distance = (grid) => Math.min(...grid.map((beat) => Math.abs(beat - tapped)));
+    return grids.reduce((best, grid) => (distance(grid) < distance(best) ? grid : best));
+  };
+  if (close(1)) return nearest(beats, between());
+  if (close(2)) return [...beats, ...between()].sort((a, b) => a - b);
+  if (close(0.5)) return nearest(beats.filter((_, i) => i % 2 === 0), beats.filter((_, i) => i % 2 === 1));
+  const period = 60 / wanted;
+  const grid = [];
+  for (let beat = (tapped ?? firstBeat) % period; beat < duration; beat += period) grid.push(beat);
+  return grid;
+}
+
+// When beats are heard, from time `from` until before time `to`. The song plays
+// from `offset` at time `heard`; `loop` is {start, end} or null.
+export function heardBeats(grid, { offset, heard, rate, loop }, from, to, duration) {
+  const times = [];
+  const loops = loop && offset < loop.end;
+  let position = offset;
+  let at = heard;
+  if (loops && at + (loop.end - position) / rate < from) {
+    // Leave out the passes that are over.
+    const pass = (loop.end - loop.start) / rate;
+    at += (loop.end - position) / rate;
+    at += Math.floor((from - at) / pass) * pass;
+    position = loop.start;
+  }
+  while (at < to) {
+    const end = loops ? loop.end : duration;
+    // A beat on the seam belongs to the start of the next pass.
+    for (let i = firstFrom(grid, position - 0.001); i < grid.length && grid[i] < end - 0.001; i++) {
+      const time = at + Math.max(0, grid[i] - position) / rate;
+      if (time >= to) return times;
+      // Loops that are not cut on the beat would click twice in quick succession.
+      if (time >= from && !(time - times.at(-1) < 0.08)) times.push(time);
+    }
+    if (!loops) break;
+    at += (end - position) / rate;
+    position = loop.start;
+  }
+  return times;
+}
+
 // When to click before the music starts, so that the clicks run straight into
 // the song's own beat. Times are in seconds of listening, relative to the
 // moment the music starts; `wait` is how long before it the first click is.
-export function countIn({ position, bpm, firstBeat, beats, rate }) {
-  if (!beats || !bpm) return { clicks: [], wait: 0 };
-  const beat = 60 / bpm;
-  const sinceBeat = (((position - firstBeat) % beat) + beat) % beat;
+export function countIn({ position, grid, count, rate }) {
+  if (!count || grid.length < 2) return { clicks: [], wait: 0 };
   // Treat "just after a beat" as on it, or rounding would add a whole beat.
+  const next = clamp(firstFrom(grid, position - 0.02), 1, grid.length - 1);
+  const beat = grid[next] - grid[next - 1];
+  const sinceBeat = (((position - grid[next]) % beat) + beat) % beat;
   const untilBeat = sinceBeat < 0.02 ? -sinceBeat : beat - sinceBeat;
   const clicks = [];
-  for (let i = beats; i >= 1; i--) clicks.push((untilBeat - i * beat) / rate);
+  for (let i = count; i >= 1; i--) clicks.push((untilBeat - i * beat) / rate);
   return { clicks, wait: Math.max(0, -clicks[0]) };
 }
 
@@ -43,12 +122,14 @@ export function gains(tracks) {
   return tracks.map((track) => (track.mute || (anySolo && !track.solo) ? 0 : track.volume ** 2));
 }
 
-// Tempo from the times (in seconds) of taps, or 0 when there are too few.
+// The tempo from the times (in seconds) of taps, and the time of a beat that
+// fits all of them best. Returns null when there are too few.
 export function tapTempo(times) {
   const recent = times.slice(-8);
-  if (recent.length < 3) return 0;
-  const average = (recent.at(-1) - recent[0]) / (recent.length - 1);
-  return clamp(Math.round((60 / average) * 10) / 10, 30, 300);
+  if (recent.length < 3) return null;
+  const period = (recent.at(-1) - recent[0]) / (recent.length - 1);
+  const beat = recent.reduce((sum, time, i) => sum + time - i * period, 0) / recent.length;
+  return { bpm: clamp(Math.round(600 / period) / 10, 30, 300), beat: Math.max(0, beat) };
 }
 
 // The loudest sample in each of `count` equal parts, for drawing a waveform.

@@ -203,6 +203,27 @@ func (s *Store) SharedJob(ctx context.Context, secret string) (Job, error) {
 			AND user_id IN (SELECT id FROM users WHERE disabled = 0)`, auth.HashSecret(secret), s.now().Unix()))
 }
 
+// Practice returns how the user last practised one of their own songs, as JSON
+// that SavePractice was given. Both are empty if nothing was saved.
+func (s *Store) Practice(ctx context.Context, userID int64, id string) (player, sections string, err error) {
+	err = s.db.QueryRowContext(ctx, `SELECT player, sections FROM practice WHERE job_id = (SELECT id FROM jobs WHERE id = ? AND user_id = ?)`,
+		id, userID).Scan(&player, &sections)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = nil
+	}
+	return player, sections, err
+}
+
+// SavePractice remembers the settings of the player, the sections, or both for
+// one of the user's own finished songs. An empty string keeps what is there, so
+// that a device with an old page can't undo what another one changed since.
+func (s *Store) SavePractice(ctx context.Context, userID int64, id, player, sections string) error {
+	return changed(s.db.ExecContext(ctx, `INSERT INTO practice (job_id, player, sections)
+		SELECT id, ?1, ?2 FROM jobs WHERE id = ?3 AND user_id = ?4 AND state = 'done'
+		ON CONFLICT (job_id) DO UPDATE SET player = IIF(?1 = '', player, ?1), sections = IIF(?2 = '', sections, ?2)`,
+		player, sections, id, userID))
+}
+
 // NextJob marks a queued job as running and returns it, or ErrNotFound. Users
 // with fewer running jobs go first, so nobody can fill every slot while others
 // wait.

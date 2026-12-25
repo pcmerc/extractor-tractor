@@ -51,6 +51,23 @@ export async function api(method, path, body, options = {}) {
   return response.status === 204 ? null : response.json();
 }
 
+// Asks for a line of text and resolves to it, or to "" when the user gives up.
+export function askDialog(title, label, value, action) {
+  return new Promise((resolve) => {
+    const input = h("input", { type: "text", maxlength: "60", required: true, value, autocomplete: "off" });
+    const dialog = h("dialog", { onclose: () => (resolve(dialog.returnValue === "yes" ? input.value.trim() : ""), dialog.remove()) },
+      h("form", { method: "dialog" },
+        h("h2", {}, title),
+        h("label", { class: "field" }, h("span", {}, label), input),
+        h("div", { class: "actions" },
+          h("button", { type: "button", class: "quiet", onclick: () => dialog.close() }, "Cancel"),
+          h("button", { value: "yes", class: "main" }, action))));
+    document.body.append(dialog);
+    dialog.showModal();
+    input.select();
+  });
+}
+
 // Opens a small dialog and resolves to true when the user goes ahead.
 export function confirmDialog(title, text, action) {
   return new Promise((resolve) => {
