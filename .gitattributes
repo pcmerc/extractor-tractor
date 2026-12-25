@@ -1,0 +1,2 @@
+internal/web/static/assets/vendor/** -diff linguist-vendored
+worker/requirements*.lock -diff linguist-generated

@@ -1,0 +1,92 @@
+# The complete web service: https proxy, web application and engine.
+# Copy .env.example to .env, fill it in, then: docker compose up -d
+#
+# Recordings from strangers are opened only inside the engine container, which
+# has no connection to the internet and holds no accounts.
+name: extractor-tractor
+
+x-hardened: &hardened
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  logging:
+    driver: json-file
+    options: { max-size: 10m, max-file: "3" }
+
+services:
+  proxy:
+    <<: *hardened
+    image: caddy:2@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7
+    cap_add: [NET_BIND_SERVICE]
+    ports: ["80:80", "443:443", "443:443/udp"]
+    environment:
+      DOMAIN: ${DOMAIN:?Set DOMAIN in .env to the address of your site}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - certificates:/data
+      - proxy-config:/config
+    networks: [edge]
+    depends_on: [web]
+    mem_limit: 512m
+    pids_limit: 200
+
+  web:
+    <<: *hardened
+    image: ghcr.io/pcmerc/extractor-tractor:${VERSION:-latest}
+    build: { context: ., target: web }
+    command:
+      - serve
+      - -addr=0.0.0.0:8080
+      - -public-url=https://${DOMAIN}
+      - -trusted-proxies=10.213.47.0/24
+      - -backend=http://engine:9443
+      - -backend-insecure # stays inside the private "engine" network
+      - -backend-token-file=/token/engine
+      - -registration=${REGISTRATION:-invite}
+      - -sharing=${SHARING:-accounts}
+      - -keep-for=${KEEP_FOR:-168h}
+      - -max-daily=${MAX_DAILY:-10}
+      - -coach=${COACH:-}
+      - -coach-url=${COACH_URL:-}
+      - -coach-model=${COACH_MODEL:-}
+      - -coach-insecure=${COACH_INSECURE:-false}
+      - -coach-key-file=${COACH_KEY_FILE:+/run/secrets/coach-key}
+    volumes:
+      - data:/data
+      - token:/token:ro
+    networks: [edge, engine]
+    depends_on:
+      engine: { condition: service_healthy }
+    mem_limit: 1g
+    pids_limit: 200
+
+  engine:
+    <<: *hardened
+    image: ghcr.io/pcmerc/extractor-tractor-engine:${VERSION:-latest}
+    build: { context: ., target: engine }
+    # The token is created at the first start, in a volume that only these two
+    # containers can see.
+    command: [engine, -addr=0.0.0.0:9443, -token-file=/token/engine, -work-dir=/work, "-max-length=15m"]
+    volumes:
+      - token:/token
+      - work:/work
+    tmpfs: [/tmp]
+    networks: [engine]
+    cpu_shares: 512 # half the usual share, so that the site stays quick
+    mem_limit: ${ENGINE_MEMORY:-8g}
+    pids_limit: 512
+
+networks:
+  edge:
+    ipam:
+      config: [{ subnet: 10.213.47.0/24 }]
+  engine:
+    internal: true # no way in or out except through the web container
+
+volumes:
+  data:
+  token:
+  work:
+  certificates:
+  proxy-config:

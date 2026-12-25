@@ -1,0 +1,380 @@
+// The practice page of one song.
+import { Player } from "./audio.js";
+import { coachPanel } from "./coach.js";
+import { api, h, notify } from "./dom.js";
+import { shareDialog } from "./share.js";
+import { clamp, clock, peaks, tapTempo, wav } from "./math.js";
+
+const FAINT = -35; // quieter than this against the mix: probably not in the song
+const BINS = 700;
+
+const names = { vocals: "Vocals", drums: "Drums", bass: "Bass", guitar: "Guitar", piano: "Piano", other: "Everything else" };
+
+// Settings for each song are remembered in this browser until signing out.
+function remembered(id) {
+  try {
+    return JSON.parse(localStorage.getItem(`song:${id}`)) ?? {};
+  } catch {
+    return {};
+  }
+}
+
+const number = (value, low, high, fallback) => (Number.isFinite(value) ? clamp(value, low, high) : fallback);
+
+// `base` is the API address of the song: the user's own, or behind a link.
+export async function songPage(base, session, { own }) {
+  const job = await api("GET", base);
+  if (job.state !== "done") throw new Error("It's still being separated. Try again when it's done.");
+  const saved = remembered(job.id);
+  const state = {
+    tracks: job.stems.map((stem) => {
+      const old = saved.tracks?.find((track) => track.name === stem.name);
+      return { name: stem.name, faint: stem.level_db < FAINT, mute: old?.mute === true, solo: old?.solo === true, volume: number(old?.volume, 0, 1, 1) };
+    }),
+    rate: number(saved.rate, 0.5, 1.5, 1),
+    semitones: Math.round(number(saved.semitones, -12, 12, 0)),
+    loop: saved.loop?.start >= 0 && saved.loop?.end > saved.loop.start && saved.loop.end <= job.seconds ? saved.loop : null,
+    loopOn: saved.loopOn === true && saved.loop != null,
+    beats: number(saved.beats, 0, 8, 0),
+    bpm: number(saved.bpm, 30, 300, job.bpm || 0),
+    firstBeat: job.first_beat || 0,
+  };
+  // Show tracks in the model's order, which puts the usual lead parts first.
+  const order = session.models.find((model) => model.id === job.model)?.stems ?? [];
+  state.tracks.sort((a, b) => order.indexOf(a.name) - order.indexOf(b.name));
+
+  const player = new Player(job.seconds, state);
+  const cancel = new AbortController();
+  const save = () => localStorage.setItem(`song:${job.id}`, JSON.stringify({ ...state, tracks: state.tracks }));
+
+  // --- Transport
+
+  const playButton = h("button", { class: "play", "aria-label": "Play", onclick: toggle });
+  const time = h("output", { class: "time" }, clock(0));
+  const seek = h("input", { type: "range", class: "seek", min: 0, max: Math.floor(job.seconds * 10) / 10, step: "0.1", value: "0", "aria-label": "Position in the song",
+    oninput: () => go(Number(seek.value)) });
+
+  async function toggle() {
+    if (player.playing) player.pause();
+    else {
+      try {
+        await player.play();
+      } catch (error) {
+        console.error(error);
+        notify("Your browser couldn't start playback.", true);
+      }
+    }
+    draw();
+  }
+
+  const go = (position) => player.seek(position).then(draw);
+
+  // --- Speed and key
+
+  const speedValue = h("output", {});
+  const speed = h("input", { type: "range", min: 50, max: 150, step: 5, value: state.rate * 100, "aria-label": "Speed",
+    oninput: () => setPitch({ rate: Number(speed.value) / 100 }) });
+  const keyValue = h("output", {});
+  function setPitch(change) {
+    Object.assign(state, change);
+    state.semitones = clamp(state.semitones, -12, 12);
+    speed.value = state.rate * 100;
+    speedValue.textContent = `${Math.round(state.rate * 100)}%`;
+    keyValue.textContent = state.semitones === 0 ? "Original" : `${state.semitones > 0 ? "+" : "−"}${Math.abs(state.semitones)}`;
+    save();
+    player.applyPitch();
+  }
+
+  // --- Count-in
+
+  const taps = [];
+  const tempo = h("input", { type: "number", min: 30, max: 300, step: "0.1", inputmode: "decimal", "aria-label": "Tempo in beats per minute",
+    onchange: () => setTempo(Number(tempo.value)) });
+  const count = h("select", { "aria-label": "Count-in", onchange: () => ((state.beats = Number(count.value)), save()) },
+    ...[[0, "Off"], [3, "3 beats"], [4, "4 beats"], [6, "6 beats"], [8, "8 beats"]].map(([value, label]) => h("option", { value: String(value), selected: value === state.beats }, label)));
+  function setTempo(bpm) {
+    state.bpm = bpm >= 30 && bpm <= 300 ? bpm : state.bpm;
+    tempo.value = state.bpm ? String(Math.round(state.bpm * 10) / 10) : "";
+    save();
+  }
+  function tap() {
+    const now = performance.now() / 1000;
+    if (now - (taps.at(-1) ?? 0) > 2.5) taps.length = 0;
+    taps.push(now);
+    const bpm = tapTempo(taps);
+    if (bpm) setTempo(bpm);
+  }
+
+  // --- Loop
+
+  const loopButton = h("button", { "aria-pressed": "false", onclick: () => setLoop(state.loop, !state.loopOn) }, "Loop");
+  const loopText = h("span", { class: "loop-text" });
+  const region = h("div", { class: "region", hidden: true });
+  function setLoop(loop, on) {
+    if (loop && loop.end - loop.start < 0.25) return;
+    state.loop = loop;
+    state.loopOn = Boolean(loop && on);
+    loopButton.setAttribute("aria-pressed", String(state.loopOn));
+    loopButton.disabled = !loop;
+    loopText.textContent = loop ? `${clock(loop.start)} to ${clock(loop.end)}` : "Drag across the tracks to mark a section";
+    region.hidden = !loop;
+    region.classList.toggle("off", !state.loopOn);
+    if (loop) {
+      region.style.setProperty("--from", loop.start / job.seconds);
+      region.style.setProperty("--to", loop.end / job.seconds);
+    }
+    save();
+    if (player.playing) {
+      if (state.loopOn && (player.position < loop.start || player.position >= loop.end)) go(loop.start);
+      else player.restart();
+    }
+  }
+  const markStart = () => {
+    const start = player.position;
+    setLoop({ start, end: state.loop && state.loop.end > start + 0.25 ? state.loop.end : job.seconds }, true);
+  };
+  const markEnd = () => {
+    const end = player.position;
+    setLoop({ start: state.loop && state.loop.start < end - 0.25 ? state.loop.start : 0, end }, true);
+  };
+
+  // --- Tracks
+
+  const playhead = h("div", { class: "playhead" });
+  const lanes = state.tracks.map((track, index) => {
+    const canvas = h("canvas", { "aria-hidden": "true" });
+    const label = names[track.name] ?? track.name;
+    const mute = h("button", { class: "mute", "aria-label": `Mute ${label}`, title: `Mute (${index + 1})`, onclick: () => flip(index, "mute") }, "M");
+    const solo = h("button", { class: "solo", "aria-label": `Solo ${label}`, title: `Solo (Shift+${index + 1})`, onclick: () => flip(index, "solo") }, "S");
+    const volume = h("input", { type: "range", min: 0, max: 100, value: track.volume * 100, "aria-label": `${label} volume`,
+      oninput: () => ((track.volume = Number(volume.value) / 100), save(), player.applyVolumes()) });
+    const message = h("span", { class: "wave-note" }, track.faint ? "Not much of this in the song" : "Loading");
+    const element = h("div", { class: "lane", "data-stem": track.name },
+      h("div", { class: "controls" }, h("span", { class: "name" }, label), h("div", { class: "buttons" }, mute, solo), volume),
+      h("div", { class: "wave" }, canvas, message));
+    return { element, canvas, mute, solo, message, data: null };
+  });
+
+  function flip(index, what) {
+    state.tracks[index][what] = !state.tracks[index][what];
+    save();
+    player.applyVolumes();
+    drawLanes();
+  }
+
+  function drawLanes() {
+    const anySolo = state.tracks.some((track) => track.solo);
+    lanes.forEach((lane, i) => {
+      const track = state.tracks[i];
+      lane.mute.setAttribute("aria-pressed", String(track.mute));
+      lane.solo.setAttribute("aria-pressed", String(track.solo));
+      lane.element.classList.toggle("silent", track.mute || (anySolo && !track.solo));
+    });
+  }
+
+  // Heights are relative to the loudest track, so that quiet recordings are
+  // visible and tracks can still be compared.
+  let loudest = 0.05;
+  function drawWave(lane) {
+    const box = lane.canvas.getBoundingClientRect();
+    if (!lane.data || !box.width) return;
+    const scale = devicePixelRatio || 1;
+    lane.canvas.width = Math.round(box.width * scale);
+    lane.canvas.height = Math.round(box.height * scale);
+    const context = lane.canvas.getContext("2d");
+    context.fillStyle = getComputedStyle(lane.element).getPropertyValue("--stem");
+    const step = 3 * scale;
+    const middle = lane.canvas.height / 2;
+    for (let x = 0; x < lane.canvas.width; x += step) {
+      const from = Math.floor((x / lane.canvas.width) * lane.data.length);
+      const to = Math.max(from + 1, Math.floor(((x + step) / lane.canvas.width) * lane.data.length));
+      const height = Math.max(scale, (Math.max(...lane.data.subarray(from, to)) / loudest) * middle * 0.88);
+      context.fillRect(x, middle - height, 2 * scale, height * 2);
+    }
+  }
+
+  // A click moves the playhead; a drag marks a section to loop.
+  const surface = h("div", { class: "surface" }, region, playhead);
+  surface.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0) return;
+    const box = surface.getBoundingClientRect();
+    const at = (x) => clamp((x - box.left) / box.width, 0, 1) * job.seconds;
+    const from = event.clientX;
+    let dragged = false;
+    surface.setPointerCapture(event.pointerId);
+    const move = (e) => {
+      if (Math.abs(e.clientX - from) > 6) dragged = true;
+      if (!dragged) return;
+      region.hidden = false;
+      region.classList.remove("off");
+      region.style.setProperty("--from", Math.min(at(from), at(e.clientX)) / job.seconds);
+      region.style.setProperty("--to", Math.max(at(from), at(e.clientX)) / job.seconds);
+    };
+    const finish = (e) => {
+      surface.removeEventListener("pointermove", move);
+      surface.removeEventListener("pointerup", finish);
+      surface.removeEventListener("pointercancel", finish);
+      const [start, end] = [at(from), at(e.clientX)].sort((a, b) => a - b);
+      if (dragged && e.type === "pointerup" && end - start >= 0.25) {
+        setLoop({ start, end }, true);
+        if (!player.playing) go(start);
+      } else {
+        setLoop(state.loop, state.loopOn); // puts the region back
+        if (!dragged) go(at(from));
+      }
+    };
+    surface.addEventListener("pointermove", move);
+    surface.addEventListener("pointerup", finish);
+    surface.addEventListener("pointercancel", finish);
+  });
+
+  // --- Export
+
+  const exportButton = h("button", { onclick: exportMix }, "Save this mix");
+  const exportLoop = h("input", { type: "checkbox" });
+  async function exportMix() {
+    if (state.tracks.every((track, i) => !player.buffers[i] || track.mute)) return notify("Every track is muted, so there is nothing to save.", true);
+    exportButton.disabled = true;
+    exportButton.textContent = "Mixing…";
+    try {
+      const [left, right] = await player.render({ loopOnly: exportLoop.checked, count: true });
+      const url = URL.createObjectURL(new Blob(wav(left, right, 44100), { type: "audio/wav" }));
+      h("a", { href: url, download: `${job.title.replace(/[\\/:*?"<>|]/g, "_")} - practice mix.wav` }).click();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+    } catch (error) {
+      console.error(error);
+      notify("The mix couldn't be made. A shorter section may work.", true);
+    } finally {
+      exportButton.disabled = false;
+      exportButton.textContent = "Save this mix";
+    }
+  }
+
+  // --- Keyboard
+
+  function onKey(event) {
+    if (event.ctrlKey || event.metaKey || event.altKey || document.querySelector("dialog[open]")) return;
+    const typing = event.target.closest("input:not([type=range]):not([type=checkbox]), select, textarea");
+    if (typing) return;
+    const digit = /^Digit([1-9])$/.exec(event.code)?.[1];
+    const onSlider = event.target.matches("input[type=range]");
+    if (event.key === " " && !event.target.closest("button, a, summary, input[type=checkbox]")) toggle();
+    else if (event.key === "ArrowLeft" && !onSlider) go(player.position - 5);
+    else if (event.key === "ArrowRight" && !onSlider) go(player.position + 5);
+    else if (event.key === "[") markStart();
+    else if (event.key === "]") markEnd();
+    else if (event.key.toLowerCase() === "l" && state.loop) setLoop(state.loop, !state.loopOn);
+    else if (event.key.toLowerCase() === "t") return tap();
+    else if (digit && lanes[digit - 1]) flip(digit - 1, event.shiftKey ? "solo" : "mute");
+    else return;
+    event.preventDefault();
+  }
+
+  // --- Drawing
+
+  let frame;
+  function draw() {
+    cancelAnimationFrame(frame);
+    const position = player.position;
+    if (player.playing && !player.activeLoop && position >= job.seconds) {
+      player.pause();
+      player.offset = 0;
+      return draw();
+    }
+    const beatsLeft = player.counting;
+    playButton.classList.toggle("on", player.playing);
+    playButton.setAttribute("aria-label", player.playing ? "Pause" : "Play");
+    playButton.dataset.count = beatsLeft || "";
+    time.textContent = `${clock(position)} / ${clock(job.seconds)}`;
+    if (document.activeElement !== seek || player.playing) seek.value = String(position);
+    seek.setAttribute("aria-valuetext", clock(position));
+    playhead.style.setProperty("--at", position / job.seconds);
+    if (player.playing) frame = requestAnimationFrame(draw);
+  }
+
+  const resize = new ResizeObserver(() => lanes.forEach(drawWave));
+  const scheme = matchMedia("(prefers-color-scheme: dark)");
+  const recolor = () => lanes.forEach(drawWave);
+
+  // Two at a time: decoding everything at once needs a lot of memory.
+  async function loadAll() {
+    const queue = state.tracks.map((track, i) => i).filter((i) => !state.tracks[i].faint);
+    const loadOne = async (i) => {
+      try {
+        const buffer = await player.load(i, `${base}/stems/${state.tracks[i].name}.mp3`, cancel.signal);
+        lanes[i].data = peaks(buffer.getChannelData(0), BINS);
+        lanes[i].message.remove();
+        loudest = Math.max(loudest, ...lanes[i].data);
+        lanes.forEach(drawWave);
+      } catch (error) {
+        if (cancel.signal.aborted) return;
+        console.error(error);
+        lanes[i].message.replaceChildren("Couldn't load ", h("button", { class: "link", onclick: () => loadOne(i) }, "Try again"));
+      }
+    };
+    state.tracks.forEach((track, i) => {
+      if (track.faint) lanes[i].message.append(" ", h("button", { class: "link", onclick: (event) => (event.target.remove(), loadOne(i)) }, "Load anyway"));
+    });
+    playButton.disabled = true;
+    await Promise.all([0, 1].map(async () => {
+      while (queue.length) await loadOne(queue.shift());
+    }));
+    playButton.disabled = false;
+  }
+
+  document.addEventListener("keydown", onKey);
+  scheme.addEventListener("change", recolor);
+  const tracks = h("div", { class: "tracks" }, ...lanes.map((lane) => lane.element), surface);
+  resize.observe(tracks);
+  setPitch({});
+  setTempo(state.bpm);
+  setLoop(state.loop, state.loopOn);
+  drawLanes();
+  draw();
+  loadAll();
+
+  const control = (label, ...content) => h("div", { class: "control" }, h("span", { class: "label" }, label), h("div", { class: "row" }, ...content));
+  const shareButton = h("button", { onclick: () => shareDialog(job, session.sharing, drawShare) });
+  const drawShare = () => (shareButton.textContent = job.shared ? "Shared" : "Share");
+  drawShare();
+
+  const elements = [
+    session.user && h("a", { class: "back", href: "#/" }, "Your songs"),
+    h("div", { class: "title-row" }, h("h1", { class: "song-title" }, job.title),
+      own ? session.sharing !== "off" && shareButton : h("span", { class: "shared-note" }, "Shared with you")),
+    h("section", { class: "deck", "aria-label": "Player" },
+      h("div", { class: "transport" }, playButton, h("div", { class: "where" }, time, seek)),
+      h("div", { class: "settings" },
+        control("Speed", speed, speedValue),
+        control("Key", h("button", { "aria-label": "Key down", onclick: () => setPitch({ semitones: state.semitones - 1 }) }, "−"), keyValue,
+          h("button", { "aria-label": "Key up", onclick: () => setPitch({ semitones: state.semitones + 1 }) }, "+")),
+        control("Count-in", count),
+        control("Tempo", tempo, h("button", { title: "Half the tempo", onclick: () => setTempo(state.bpm / 2) }, "½"),
+          h("button", { title: "Double the tempo", onclick: () => setTempo(state.bpm * 2) }, "×2"), h("button", { title: "Tap along (T)", onclick: tap }, "Tap")),
+        control("Repeat", loopButton, h("button", { title: "Start the loop here ([)", onclick: markStart }, "Start"), h("button", { title: "End the loop here (])", onclick: markEnd }, "End"), loopText))),
+    tracks,
+    h("section", { class: "take" },
+      h("div", {}, exportButton, h("label", { class: "check" }, exportLoop, h("span", {}, "Only the loop")),
+        h("small", {}, "A WAV with your volumes, speed, key and count-in")),
+      h("div", {}, h("a", { class: "button", href: `${base}/archive`, download: "" }, "Download all tracks"),
+        h("details", {}, h("summary", {}, "Single tracks"), h("ul", {}, ...state.tracks.map((track) => h("li", {}, names[track.name] ?? track.name, " ",
+          h("a", { href: `${base}/stems/${track.name}.flac?download`, download: "" }, "FLAC"), " ", h("a", { href: `${base}/stems/${track.name}.mp3?download`, download: "" }, "MP3"))))))),
+    own && session.coach && coachPanel(`${base}/coach`, session.coach, () => ({
+      speed: state.rate, semitones: state.semitones, position: player.position,
+      loop_start: state.loopOn ? state.loop.start : 0, loop_end: state.loopOn ? state.loop.end : 0,
+      muted: state.tracks.filter((track) => track.mute).map((track) => track.name),
+    })),
+    h("p", { class: "fine keys" }, h("kbd", {}, "Space"), " play  ", h("kbd", {}, "←"), " ", h("kbd", {}, "→"), " 5 seconds  ", h("kbd", {}, "["), " ", h("kbd", {}, "]"), " loop start and end  ",
+      h("kbd", {}, "L"), " loop  ", h("kbd", {}, `1–${lanes.length}`), " mute  ", h("kbd", {}, "Shift"), " solo"),
+  ].filter(Boolean);
+
+  function close() {
+    cancel.abort();
+    cancelAnimationFrame(frame);
+    document.removeEventListener("keydown", onKey);
+    scheme.removeEventListener("change", recolor);
+    resize.disconnect();
+    player.close();
+  }
+  return { elements, title: job.title, close };
+}

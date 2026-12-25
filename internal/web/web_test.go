@@ -1,0 +1,613 @@
+package web
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/cookiejar"
+	"net/http/httptest"
+	"net/netip"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/pcmerc/extractor-tractor/internal/auth"
+	"github.com/pcmerc/extractor-tractor/internal/coach"
+	"github.com/pcmerc/extractor-tractor/internal/engine"
+	"github.com/pcmerc/extractor-tractor/internal/enginetest"
+	"github.com/pcmerc/extractor-tractor/internal/store"
+)
+
+func TestMain(m *testing.M) { enginetest.Main(m) }
+
+const password = "plough furrow banjo"
+
+type app struct {
+	t      *testing.T
+	url    string
+	server *Server
+	store  *store.Store
+	hash   string
+}
+
+func start(t *testing.T, backend engine.Backend, change func(*Config)) *app {
+	t.Helper()
+	dir := t.TempDir()
+	db, err := store.Open(t.Context(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	web := httptest.NewUnstartedServer(nil)
+	address := "http://" + web.Listener.Addr().String()
+	config := Config{
+		PublicURL: address, DataDir: dir, Registration: RegistrationInvite, Sharing: SharingAccounts, MaxUpload: 4 << 20, MaxDuration: time.Minute,
+		Quota: store.Quota{Active: 2, Stored: 5, Daily: 5, Queue: 10, KeepFor: time.Hour}, Parallel: 1, CoachDaily: 3,
+	}
+	if change != nil {
+		change(&config)
+	}
+	server, err := New(config, db, backend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	web.Config.Handler = server
+	web.Start()
+	ctx, cancel := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+	go func() { server.Run(ctx); close(stopped) }()
+	t.Cleanup(func() { web.Close(); cancel(); <-stopped; db.Close() })
+	hash, _ := auth.Hash(t.Context(), password)
+	return &app{t, address, server, db, hash}
+}
+
+type client struct {
+	app *app
+	*http.Client
+}
+
+func (a *app) client() *client {
+	jar, _ := cookiejar.New(nil)
+	return &client{a, &http.Client{Jar: jar}}
+}
+
+// user creates an account and signs in without going through the limits.
+func (a *app) user(name string) *client {
+	a.t.Helper()
+	user, err := a.store.CreateUser(a.t.Context(), name, a.hash, "")
+	if err != nil {
+		a.t.Fatal(err)
+	}
+	secret, _ := a.store.CreateSession(a.t.Context(), user.ID)
+	c := a.client()
+	base, _ := url.Parse(a.url)
+	c.Jar.SetCookies(base, []*http.Cookie{{Name: "session", Value: secret}})
+	return c
+}
+
+func (c *client) send(method, path string, body io.Reader, header http.Header) (int, []byte, http.Header) {
+	c.app.t.Helper()
+	request, err := http.NewRequest(method, c.app.url+path, body)
+	if err != nil {
+		c.app.t.Fatal(err)
+	}
+	for key, values := range header {
+		request.Header[key] = values
+	}
+	if host := header.Get("Host"); host != "" {
+		request.Host = host
+	}
+	response, err := c.Do(request)
+	if err != nil {
+		c.app.t.Fatal(err)
+	}
+	defer response.Body.Close()
+	data, _ := io.ReadAll(response.Body)
+	return response.StatusCode, data, response.Header
+}
+
+func (c *client) json(method, path string, body any) (int, map[string]any) {
+	c.app.t.Helper()
+	data, _ := json.Marshal(body)
+	status, reply, _ := c.send(method, path, bytes.NewReader(data), nil)
+	var decoded map[string]any
+	json.Unmarshal(reply, &decoded)
+	return status, decoded
+}
+
+func (c *client) upload(path, name string) (int, jobView) {
+	c.app.t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		c.app.t.Fatal(err)
+	}
+	status, reply, _ := c.send("POST", "/api/jobs?model=6stem&name="+url.QueryEscape(name), bytes.NewReader(data), nil)
+	var job jobView
+	json.Unmarshal(reply, &job)
+	return status, job
+}
+
+func (c *client) wait(id string) jobView {
+	c.app.t.Helper()
+	for range 300 {
+		var job jobView
+		_, reply, _ := c.send("GET", "/api/jobs/"+id, nil, nil)
+		json.Unmarshal(reply, &job)
+		if job.State == store.Done || job.State == store.Failed {
+			return job
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	c.app.t.Fatal("job did not finish")
+	return jobView{}
+}
+
+func TestRegisterAndSignIn(t *testing.T) {
+	a := start(t, enginetest.New(t, enginetest.Works), nil)
+	invite, _ := a.store.CreateInvite(t.Context(), "", time.Hour)
+	c := a.client()
+	register := func(name, password, invite string, agreed bool) int {
+		status, _ := c.json("POST", "/api/register", map[string]any{"username": name, "password": password, "invite": invite, "agreed": agreed})
+		return status
+	}
+	for name, got := range map[string]int{
+		"bad name":      register("a b", password, invite, true),
+		"path name":     register("../x", password, invite, true),
+		"weak password": register("alice", "password1234", invite, true),
+		"not agreed":    register("alice", password, invite, false),
+	} {
+		if got != http.StatusBadRequest {
+			t.Errorf("%s: got %d", name, got)
+		}
+	}
+	if got := register("alice", password, "guess", true); got != http.StatusForbidden {
+		t.Errorf("wrong invite: got %d", got)
+	}
+	if got := register("alice", password, invite, true); got != http.StatusOK {
+		t.Fatalf("got %d", got)
+	}
+	if _, info := c.json("GET", "/api/session", nil); info["user"] != "alice" {
+		t.Errorf("got %v", info)
+	}
+	if got := a.client(); true {
+		if status, _ := got.json("POST", "/api/register", map[string]any{"username": "bob", "password": password, "invite": invite, "agreed": true}); status != http.StatusForbidden {
+			t.Errorf("invite reused: got %d", status)
+		}
+	}
+
+	status, _, header := c.send("POST", "/api/logout", nil, nil)
+	if status != http.StatusNoContent || !strings.Contains(header.Get("Clear-Site-Data"), "cache") {
+		t.Errorf("logout: %d %v", status, header)
+	}
+	if status, _ := c.json("GET", "/api/jobs", nil); status != http.StatusUnauthorized {
+		t.Errorf("after logout: got %d", status)
+	}
+
+	missing, reply1 := c.json("POST", "/api/login", map[string]any{"username": "nobody", "password": password})
+	wrong, reply2 := c.json("POST", "/api/login", map[string]any{"username": "alice", "password": "x"})
+	if missing != http.StatusUnauthorized || wrong != missing || fmt.Sprint(reply1) != fmt.Sprint(reply2) {
+		t.Error("sign-in reveals which accounts exist")
+	}
+	data, _ := json.Marshal(map[string]any{"username": "ALICE", "password": password})
+	status, _, header = c.send("POST", "/api/login", bytes.NewReader(data), nil)
+	cookie := header.Get("Set-Cookie")
+	if status != http.StatusOK || !strings.Contains(cookie, "HttpOnly") || !strings.Contains(cookie, "SameSite=Strict") {
+		t.Errorf("got %d, cookie %q", status, cookie)
+	}
+}
+
+func TestSignInIsThrottled(t *testing.T) {
+	a := start(t, enginetest.New(t, enginetest.Works), nil)
+	c := a.client()
+	throttled := false
+	for range 12 {
+		// A made-up client address must not help.
+		header := http.Header{"X-Forwarded-For": {"203.0.113." + fmt.Sprint(time.Now().UnixNano()%250)}}
+		status, _, _ := c.send("POST", "/api/login", strings.NewReader(`{"username":"alice","password":"x"}`), header)
+		throttled = throttled || status == http.StatusTooManyRequests
+	}
+	if !throttled {
+		t.Error("guessing was never slowed down")
+	}
+}
+
+func TestRegistrationModes(t *testing.T) {
+	body := map[string]any{"username": "alice", "password": password, "agreed": true}
+	for mode, want := range map[string]int{RegistrationOpen: 200, RegistrationClosed: 403, RegistrationInvite: 403} {
+		a := start(t, enginetest.New(t, enginetest.Works), func(c *Config) { c.Registration = mode })
+		if status, _ := a.client().json("POST", "/api/register", body); status != want {
+			t.Errorf("%s: got %d, want %d", mode, status, want)
+		}
+	}
+}
+
+func TestPublicURL(t *testing.T) {
+	for address, ok := range map[string]bool{
+		"https://stems.example.com": true, "https://stems.example.com/": true, "http://localhost:8080": true, "http://127.0.0.1:8080": true,
+		"http://stems.example.com": false, "https://stems.example.com/app": false, "stems.example.com": false, "": false,
+	} {
+		config := Config{PublicURL: address, DataDir: t.TempDir(), Registration: RegistrationInvite, Sharing: SharingOff}
+		if _, err := New(config, nil, nil); (err == nil) != ok {
+			t.Errorf("%q: got %v, want ok=%v", address, err, ok)
+		}
+	}
+	config := Config{PublicURL: "https://stems.example.com", DataDir: t.TempDir(), Registration: RegistrationInvite, Sharing: SharingOff}
+	s, _ := New(config, nil, nil)
+	w := httptest.NewRecorder()
+	s.setCookie(w, "x", time.Hour)
+	if cookie := w.Header().Get("Set-Cookie"); !strings.HasPrefix(cookie, "__Host-session=x") || !strings.Contains(cookie, "Secure") {
+		t.Errorf("cookie %q", cookie)
+	}
+}
+
+func TestWholeJourney(t *testing.T) {
+	a := start(t, enginetest.New(t, enginetest.Works), nil)
+	alice, bob := a.user("alice"), a.user("bob")
+	song := enginetest.Song(t, "mp3")
+	status, job := alice.upload(song, `C:\music\..\Käse/<b>Lied</b>`+"\u202e.mp3")
+	if status != http.StatusCreated || job.State != store.Queued {
+		t.Fatalf("got %d %+v", status, job)
+	}
+	job = alice.wait(job.ID)
+	if job.State != store.Done || len(job.Stems) != 6 || job.BPM != 120 || job.Title != "b>" {
+		t.Fatalf("got %+v", job)
+	}
+	if _, err := os.Stat(filepath.Join(a.server.dir, job.ID, "input")); !errors.Is(err, os.ErrNotExist) {
+		t.Error("the upload was kept after the job finished")
+	}
+
+	base := "/api/jobs/" + job.ID
+	status, data, header := alice.send("GET", base+"/stems/drums.mp3", nil, http.Header{"Range": {"bytes=0-99"}})
+	if status != http.StatusPartialContent || len(data) != 100 || header.Get("Content-Type") != "audio/mpeg" {
+		t.Errorf("range: %d, %d bytes, %v", status, len(data), header)
+	}
+	status, _, header = alice.send("GET", base+"/stems/drums.flac?download", nil, nil)
+	if status != http.StatusOK || !strings.HasPrefix(header.Get("Content-Disposition"), "attachment") {
+		t.Errorf("download: %d %v", status, header)
+	}
+	status, data, _ = alice.send("GET", base+"/archive", nil, nil)
+	archive, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if status != http.StatusOK || err != nil || len(archive.File) != 6 {
+		t.Fatalf("archive: %d %v", status, err)
+	}
+	for _, file := range archive.File {
+		if !filepath.IsLocal(file.Name) || strings.ContainsAny(file.Name, `/\<>`) {
+			t.Errorf("unsafe name in archive: %q", file.Name)
+		}
+	}
+	for _, path := range []string{"/stems/../input", "/stems/input", "/stems/input.mp3", "/stems/drums.wav", "/stems/%2e%2e%2f%2e%2e%2fextractor.db", "/stems/.flac"} {
+		if status, _, _ := alice.send("GET", base+path, nil, nil); status != http.StatusNotFound {
+			t.Errorf("%s: got %d", path, status)
+		}
+	}
+
+	// Everything of alice's must look like it does not exist to bob.
+	for _, target := range []string{"GET " + base, "DELETE " + base, "GET " + base + "/stems/drums.mp3", "GET " + base + "/archive", "GET /api/jobs/nope"} {
+		method, path, _ := strings.Cut(target, " ")
+		if status, _, _ := bob.send(method, path, nil, nil); status != http.StatusNotFound {
+			t.Errorf("bob, %s: got %d", target, status)
+		}
+	}
+	if _, data, _ := bob.send("GET", "/api/jobs", nil, nil); string(bytes.TrimSpace(data)) != "[]" {
+		t.Errorf("bob's list: %s", data)
+	}
+
+	if status, _, _ := alice.send("DELETE", base, nil, nil); status != http.StatusNoContent {
+		t.Errorf("delete: got %d", status)
+	}
+	if _, err := os.Stat(filepath.Join(a.server.dir, job.ID)); !errors.Is(err, os.ErrNotExist) {
+		t.Error("files outlived their job")
+	}
+}
+
+func TestEveryPrivateRouteNeedsSignIn(t *testing.T) {
+	a := start(t, enginetest.New(t, enginetest.Works), nil)
+	c := a.client()
+	for _, target := range []string{
+		"GET /api/jobs", "POST /api/jobs?model=6stem", "GET /api/jobs/x", "DELETE /api/jobs/x", "GET /api/jobs/x/stems/drums.mp3",
+		"GET /api/jobs/x/archive", "POST /api/jobs/x/coach", "POST /api/jobs/x/share", "DELETE /api/jobs/x/share",
+		"GET /api/shared/x", "GET /api/shared/x/stems/drums.mp3", "GET /api/shared/x/archive", "POST /api/account/password", "POST /api/account/delete",
+	} {
+		method, path, _ := strings.Cut(target, " ")
+		if status, _, _ := c.send(method, path, strings.NewReader("{}"), nil); status != http.StatusUnauthorized {
+			t.Errorf("%s: got %d", target, status)
+		}
+	}
+}
+
+func TestSharing(t *testing.T) {
+	for _, mode := range []string{SharingAccounts, SharingAnyone, SharingOff} {
+		t.Run(mode, func(t *testing.T) {
+			a := start(t, enginetest.New(t, enginetest.Works), func(c *Config) { c.Sharing = mode })
+			alice, bob, visitor := a.user("alice"), a.user("bob"), a.client()
+			_, job := alice.upload(enginetest.Song(t, "mp3"), "Song.mp3")
+			own := "/api/jobs/" + job.ID
+			if status, _ := alice.json("POST", own+"/share", nil); mode != SharingOff && status != http.StatusConflict {
+				t.Errorf("sharing an unfinished song: got %d", status)
+			}
+			alice.wait(job.ID)
+
+			// share makes a link and returns the API path that it leads to.
+			share := func() string {
+				t.Helper()
+				status, reply := alice.json("POST", own+"/share", nil)
+				link, _ := reply["link"].(string)
+				secret, ok := strings.CutPrefix(link, a.url+"/#/shared/")
+				if status != http.StatusCreated || !ok || len(secret) < 40 {
+					t.Fatalf("share: %d %v", status, reply)
+				}
+				return "/api/shared/" + secret
+			}
+			// expect checks every way to use a link.
+			expect := func(what string, c *client, link string, want int) {
+				t.Helper()
+				for _, path := range []string{"", "/stems/drums.mp3", "/stems/drums.flac?download", "/archive"} {
+					if status, _, _ := c.send("GET", link+path, nil, nil); status != want {
+						t.Errorf("%s%s: got %d, want %d", what, path, status, want)
+					}
+				}
+			}
+			if mode == SharingOff {
+				if status, _ := alice.json("POST", own+"/share", nil); status != http.StatusNotFound {
+					t.Errorf("share: got %d", status)
+				}
+				secret, err := a.store.Share(t.Context(), 1, job.ID) // from before it was turned off
+				if err != nil {
+					t.Fatal(err)
+				}
+				expect("old link", bob, "/api/shared/"+secret, http.StatusNotFound)
+				if view := alice.wait(job.ID); view.Shared {
+					t.Error("the song still says that it is shared")
+				}
+				return
+			}
+
+			if status, _ := bob.json("POST", own+"/share", nil); status != http.StatusNotFound {
+				t.Errorf("bob shares alice's song: got %d", status)
+			}
+			first := share()
+			expect("bob", bob, first, http.StatusOK)
+			if mode == SharingAnyone {
+				expect("visitor", visitor, first, http.StatusOK)
+			} else {
+				expect("visitor", visitor, first, http.StatusUnauthorized)
+			}
+			expect("wrong link", bob, "/api/shared/nope", http.StatusNotFound)
+			expect("job ID as link", bob, "/api/shared/"+job.ID, http.StatusNotFound)
+			// The link opens the song but gives no other rights over it.
+			for _, target := range []string{"GET " + own, "DELETE " + own, "DELETE " + first, "POST " + own + "/coach", "POST " + first + "/coach", "POST " + first + "/share"} {
+				method, path, _ := strings.Cut(target, " ")
+				if status, _, _ := bob.send(method, path, strings.NewReader("{}"), nil); status < 400 {
+					t.Errorf("bob, %s: got %d", target, status)
+				}
+			}
+			bob.send("DELETE", own+"/share", nil, nil)
+			expect("after bob tried to end it", bob, first, http.StatusOK)
+
+			second := share()
+			expect("replaced link", bob, first, http.StatusNotFound)
+			expect("new link", bob, second, http.StatusOK)
+			var view jobView
+			if _, data, _ := alice.send("GET", own, nil, nil); json.Unmarshal(data, &view) != nil || !view.Shared {
+				t.Errorf("alice doesn't see that her song is shared: %s", data)
+			}
+			if status, _, _ := alice.send("DELETE", own+"/share", nil, nil); status != http.StatusNoContent {
+				t.Errorf("stop sharing: got %d", status)
+			}
+			expect("ended link", bob, second, http.StatusNotFound)
+
+			third := share()
+			if err := a.store.SetDisabled(t.Context(), 1, true); err != nil {
+				t.Fatal(err)
+			}
+			expect("link of a blocked user", bob, third, http.StatusNotFound)
+			a.store.SetDisabled(t.Context(), 1, false)
+			expect("unblocked", bob, third, http.StatusOK)
+			if err := a.store.DeleteJob(t.Context(), 1, job.ID); err != nil {
+				t.Fatal(err)
+			}
+			expect("deleted song", bob, third, http.StatusNotFound)
+		})
+	}
+}
+
+func TestOtherSitesAndHosts(t *testing.T) {
+	a := start(t, enginetest.New(t, enginetest.Works), nil)
+	alice := a.user("alice")
+	for _, header := range []http.Header{
+		{"Sec-Fetch-Site": {"cross-site"}}, {"Sec-Fetch-Site": {"same-site"}}, {"Origin": {"https://evil.example"}}, {"Origin": {"null"}},
+	} {
+		if status, _, _ := alice.send("POST", "/api/logout", nil, header); status != http.StatusForbidden {
+			t.Errorf("%v: got %d", header, status)
+		}
+	}
+	if status, _, _ := alice.send("GET", "/api/jobs", nil, http.Header{"Host": {"evil.example"}}); status != http.StatusMisdirectedRequest {
+		t.Errorf("foreign host: got %d", status)
+	}
+	if status, _, _ := alice.send("POST", "/api/logout", nil, http.Header{"Origin": {a.url}, "Sec-Fetch-Site": {"same-origin"}}); status != http.StatusNoContent {
+		t.Errorf("own page: got %d", status)
+	}
+	_, _, header := alice.send("GET", "/", nil, nil)
+	if csp := header.Get("Content-Security-Policy"); !strings.Contains(csp, "default-src 'none'") || strings.Contains(csp, "unsafe-inline") {
+		t.Errorf("policy %q", csp)
+	}
+}
+
+func TestUploadLimits(t *testing.T) {
+	a := start(t, enginetest.New(t, enginetest.Hangs), nil)
+	alice := a.user("alice")
+	song := enginetest.Song(t, "wav")
+	junk := filepath.Join(t.TempDir(), "x")
+	os.WriteFile(junk, []byte("#EXTM3U\nfile:///etc/passwd\n"), 0o600)
+	if status, _ := alice.upload(junk, "x.mp3"); status != http.StatusUnsupportedMediaType {
+		t.Errorf("playlist: got %d", status)
+	}
+	large := append([]byte("fLaC"), make([]byte, 5<<20)...)
+	if status, _, _ := alice.send("POST", "/api/jobs?model=6stem", bytes.NewReader(large), nil); status != http.StatusRequestEntityTooLarge {
+		t.Errorf("large: got %d", status)
+	}
+	// Without a declared length, the limit has to act while reading.
+	if status, _, _ := alice.send("POST", "/api/jobs?model=6stem", io.MultiReader(bytes.NewReader(large)), nil); status != http.StatusRequestEntityTooLarge {
+		t.Errorf("large, no length: got %d", status)
+	}
+	if status, _, _ := alice.send("POST", "/api/jobs?model=evil", strings.NewReader("fLaC"), nil); status != http.StatusBadRequest {
+		t.Errorf("model: got %d", status)
+	}
+	var ids []string
+	for i, want := range []int{201, 201, 429} {
+		status, job := alice.upload(song, "a.wav")
+		if status != want {
+			t.Errorf("upload %d: got %d, want %d", i, status, want)
+		}
+		ids = append(ids, job.ID)
+	}
+	// Nothing may stay behind from refused uploads.
+	if entries, _ := os.ReadDir(a.server.dir); len(entries) != 2 {
+		t.Errorf("got %d job directories, want 2", len(entries))
+	}
+	// Deleting a running job stops the work.
+	for _, id := range ids[:2] {
+		alice.send("DELETE", "/api/jobs/"+id, nil, nil)
+	}
+	for range 100 {
+		a.server.mu.Lock()
+		n := len(a.server.running)
+		a.server.mu.Unlock()
+		if n == 0 {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if entries, _ := os.ReadDir(a.server.dir); len(entries) != 0 {
+		t.Errorf("%d directories left", len(entries))
+	}
+}
+
+func TestFailedJobHidesDetails(t *testing.T) {
+	a := start(t, enginetest.New(t, enginetest.Fails), nil)
+	alice := a.user("alice")
+	_, job := alice.upload(enginetest.Song(t, "wav"), "a.wav")
+	if job = alice.wait(job.ID); job.State != store.Failed || job.Error != engine.Message(engine.CodeFailed) {
+		t.Errorf("got %+v", job)
+	}
+}
+
+func TestAccountChanges(t *testing.T) {
+	a := start(t, enginetest.New(t, enginetest.Works), nil)
+	alice := a.user("alice")
+	_, job := alice.upload(enginetest.Song(t, "wav"), "a.wav")
+	alice.wait(job.ID)
+	if status, _ := alice.json("POST", "/api/account/password", map[string]any{"current": "wrong", "new": "banjo plough furrow"}); status != http.StatusForbidden {
+		t.Errorf("wrong password: got %d", status)
+	}
+	if status, _ := alice.json("POST", "/api/account/password", map[string]any{"current": password, "new": "banjo plough furrow"}); status != http.StatusNoContent {
+		t.Errorf("change: got %d", status)
+	}
+	if status, _ := alice.json("POST", "/api/account/delete", map[string]any{"password": password}); status != http.StatusForbidden {
+		t.Errorf("old password: got %d", status)
+	}
+	if status, _ := alice.json("POST", "/api/account/delete", map[string]any{"password": "banjo plough furrow"}); status != http.StatusNoContent {
+		t.Errorf("delete: got %d", status)
+	}
+	if users, _ := a.store.Users(t.Context()); len(users) != 0 {
+		t.Error("account still exists")
+	}
+	if entries, _ := os.ReadDir(a.server.dir); len(entries) != 0 {
+		t.Error("recordings outlived the account")
+	}
+}
+
+func TestCoach(t *testing.T) {
+	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `data: {"choices":[{"delta":{"content":"<b>Slow</b> down."}}]}`+"\n\ndata: [DONE]\n\n")
+	}))
+	defer model.Close()
+	c, err := coach.New(coach.Config{Provider: "openai", URL: model.URL, Model: "m"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := start(t, enginetest.New(t, enginetest.Works), func(config *Config) { config.Coach = c })
+	alice, bob := a.user("alice"), a.user("bob")
+	_, job := alice.upload(enginetest.Song(t, "wav"), "a.wav")
+	alice.wait(job.ID)
+	path := "/api/jobs/" + job.ID + "/coach"
+	question := `{"messages":[{"role":"user","content":"Help"}],"practice":{"speed":1}}`
+	if status, _, _ := bob.send("POST", path, strings.NewReader(question), nil); status != http.StatusNotFound {
+		t.Errorf("bob: got %d", status)
+	}
+	if status, _, _ := alice.send("POST", path, strings.NewReader(`{"messages":[{"role":"system","content":"x"}],"practice":{"speed":1}}`), nil); status != http.StatusBadRequest {
+		t.Errorf("system role: got %d", status)
+	}
+	for i, want := range []int{200, 200, 200, 429} {
+		status, data, _ := alice.send("POST", path, strings.NewReader(question), nil)
+		if status != want {
+			t.Errorf("question %d: got %d", i, status)
+		}
+		if status == 200 && !strings.Contains(string(data), `down."}`) {
+			t.Errorf("got %s", data)
+		}
+	}
+
+	off := start(t, enginetest.New(t, enginetest.Works), nil).user("alice")
+	if status, _, _ := off.send("POST", path, strings.NewReader(question), nil); status != http.StatusNotFound {
+		t.Errorf("coach off: got %d", status)
+	}
+}
+
+func TestSweep(t *testing.T) {
+	a := start(t, enginetest.New(t, enginetest.Works), nil)
+	old, fresh := filepath.Join(a.server.dir, "OLD"), filepath.Join(a.server.dir, "FRESH")
+	os.Mkdir(old, 0o700)
+	os.Mkdir(fresh, 0o700)
+	os.Chtimes(old, time.Now(), time.Now().Add(-2*time.Hour))
+	a.server.sweep(t.Context())
+	if _, err := os.Stat(old); err == nil {
+		t.Error("leftover files were kept")
+	}
+	if _, err := os.Stat(fresh); err != nil {
+		t.Error("an upload in progress was removed")
+	}
+}
+
+func TestClientIP(t *testing.T) {
+	trusted := []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}
+	for _, c := range []struct{ peer, forwarded, want string }{
+		{"203.0.113.9:1", "1.2.3.4", "203.0.113.9"},
+		{"10.0.0.2:1", "1.2.3.4", "1.2.3.4"},
+		{"10.0.0.2:1", "9.9.9.9, 1.2.3.4", "1.2.3.4"},
+		{"10.0.0.2:1", "9.9.9.9, 1.2.3.4, 10.0.0.3", "1.2.3.4"},
+		{"10.0.0.2:1", "junk", "10.0.0.2"},
+		{"10.0.0.2:1", "", "10.0.0.2"},
+	} {
+		r := httptest.NewRequest("GET", "/", nil)
+		r.RemoteAddr = c.peer
+		r.Header.Set("X-Forwarded-For", c.forwarded)
+		if got := clientIP(r, trusted).String(); got != c.want {
+			t.Errorf("%+v: got %s", c, got)
+		}
+	}
+	if a, b := limitKey(netip.MustParseAddr("2001:db8::1")), limitKey(netip.MustParseAddr("2001:db8::ffff")); a != b {
+		t.Error("one IPv6 network has several keys")
+	}
+}
+
+func TestCleanTitle(t *testing.T) {
+	for in, want := range map[string]string{
+		"song.mp3": "song", "../../etc/passwd": "passwd", `a\b\c.wav`: "c", "": "Untitled", ".mp3": "Untitled",
+		"a\x00b\r\nSet-Cookie: x": "a b Set-Cookie: x", "Mr. Blue Sky": "Mr. Blue Sky", "\xff\xfe": "Untitled",
+	} {
+		if got := cleanTitle(in); got != want {
+			t.Errorf("%q: got %q, want %q", in, got, want)
+		}
+	}
+	if got := fileName(`..a/b:c"d`); got != "a_b_c_d" {
+		t.Errorf("got %q", got)
+	}
+}
