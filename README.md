@@ -27,8 +27,8 @@ install the engine once:
 extractor-tractor setup
 ```
 
-This downloads several GB, because PyTorch brings its GPU libraries along. On
-Linux without an NVIDIA GPU, `setup -cpu` is much smaller.
+This looks for a GPU and downloads the PyTorch that fits, which is about 300 MB
+without a GPU and several GB with one. See [Graphics cards](#graphics-cards).
 
 ```bash
 extractor-tractor separate "My Song.mp3"
@@ -61,6 +61,43 @@ can't run the engine, because PyTorch dropped them, but can use a remote one.
 ```bash
 docker run --rm --network none --user "$(id -u):$(id -g)" -v "$PWD:/music" ghcr.io/pcmerc/extractor-tractor-engine separate -o /music "/music/My Song.mp3"
 ```
+
+## Graphics cards
+
+A GPU separates songs much faster than the processor. `setup` installs for
+the one it finds; `-gpu` chooses another, or `none`. Afterwards it tries the GPU
+and says what songs will be separated on. So does `extractor-tractor doctor`.
+
+| GPU | Systems | What it needs |
+| --- | --- | --- |
+| NVIDIA | Linux, Windows | NVIDIA's driver |
+| AMD | Linux on x86-64 | Radeon RX 6800 to 6950, RX 7000 or RX 9000, the graphics of many Ryzen laptop processors (Radeon 780M, 890M, 8060S and similar), or Instinct. The driver is part of Linux. |
+| Intel | Linux on x86-64, Windows | Arc, or the GPU in a Core Ultra, with Intel's driver. On Ubuntu that is `libze1` and `libze-intel-gpu1`. |
+| Apple | macOS 14 or newer | Apple silicon |
+
+- **Permission on Linux:** AMD and Intel GPUs can be used by members of a group,
+  usually `render`: `sudo usermod -aG render "$USER"`, then sign in again.
+- **GPUs in Intel processors** aren't chosen automatically, because older ones
+  are too slow or not supported. For a Core Ultra, use `setup -gpu intel`.
+- **Other Radeon RX 6000 cards**, such as the 6600 and 6700, aren't supported by
+  PyTorch. They often work when they pose as an RX 6800: set the environment
+  variable `HSA_OVERRIDE_GFX_VERSION` to `10.3.0`, for `setup` and from then on.
+- **AMD on Windows:** PyTorch has no build for it. Songs are separated on the
+  processor there.
+- **The first song** on an AMD or Intel GPU takes longer, because the driver
+  compiles code for the chip. The result is kept in the engine's folder.
+- **When the GPU fails**, for example because a song needs more memory than it
+  has, the song is separated on the processor instead. `-device` with `cuda`
+  (NVIDIA and AMD), `xpu` (Intel) or `mps` (Apple) insists on the GPU.
+
+AMD and Intel support is new and has been tested without such a GPU only. Please
+report how it goes with yours.
+
+The engine's Docker image has a variant for each: add `:latest-cuda`,
+`:latest-rocm` for AMD or `:latest-xpu` for Intel to its name. `docker run` then
+needs `--gpus all` for NVIDIA,
+`--device /dev/dri --group-add "$(stat -c %g /dev/dri/renderD128)"` for Intel,
+and for AMD the same plus `--device /dev/kfd`.
 
 ## Local or remote engine
 
@@ -103,8 +140,8 @@ Then open <http://localhost:8080>.
 
 ### On the internet
 
-You need a server with Docker, about 8 GB of memory and 15 GB of disk space, and
-a domain name that points to it.
+You need a server with Docker, about 8 GB of memory and 15 GB of disk space (30 GB
+with a GPU), and a domain name that points to it.
 
 ```bash
 cp .env.example .env
@@ -128,7 +165,7 @@ While this repository is private, its images are too: sign in first with
 `docker login ghcr.io` and a token that has the `read:packages` scope, or build
 them yourself with `docker compose build`.
 
-`.env.example` explains the settings, including those for an NVIDIA GPU. All
+`.env.example` explains the settings, including those for a GPU. All
 limits, such as upload size and songs per day, are options of `serve`; see
 `extractor-tractor serve -h`.
 
@@ -238,6 +275,9 @@ edit `worker/pyproject.toml` if needed and run, with
 scripts/lock-python.sh
 ```
 
+PyTorch is built for certain versions of CUDA and ROCm. They are named in that
+script and in `internal/setup/gpu.go`; a test compares the two.
+
 Then run the worker's tests and listen to a separated song: a new PyTorch can
 change the sound.
 
@@ -247,4 +287,6 @@ The program contains the
 [Signalsmith Stretch](https://signalsmith-audio.co.uk/code/stretch/) library
 (MIT) and the [Barlow](https://github.com/jpt/barlow) typeface (OFL). Demucs and
 its models are published under the MIT licence. Releases and images include the
-licences of all Go packages in `licenses`.
+licences of all Go packages in `licenses`. The engine images for GPUs also
+contain libraries from NVIDIA, AMD or Intel under their own licences, which are
+beside the packages in `/opt/engine/venv`.

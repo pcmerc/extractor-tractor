@@ -33,7 +33,10 @@ as if it were already taken over.
 - They are in the safetensors format. Pickle files, which can run code when
   opened, are not supported.
 - Python packages are pinned by hash and installed ready-made, so that no build
-  script runs.
+  script runs. That includes PyTorch's builds for AMD and Intel, which come from
+  its own server.
+- GPU drivers keep the code that they compile for the chip in a folder that only
+  the engine's user can open. The sandbox keeps ffmpeg out of it.
 
 ## The website
 
@@ -70,6 +73,8 @@ variables, where other programs could see them, and are never logged.
 
 ## What this doesn't cover
 
+- With a GPU, the engine can reach the GPU's driver, which is part of the host's
+  kernel. The compose files for GPUs open nothing else to the engine's container.
 - Anyone with access to the server's files or to Docker can read the songs. They
   are not encrypted on disk.
 - The engine's token gives full use of the engine. Create one per engine, and

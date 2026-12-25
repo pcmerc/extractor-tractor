@@ -92,6 +92,9 @@ func cmdServe(ctx context.Context, args []string) error {
 		return err
 	}
 	defer done()
+	if local, ok := separator.(*engine.Local); ok {
+		go backend.logDevice(ctx, local)
+	}
 	app, err := web.New(config, db, separator)
 	if err != nil {
 		return err
@@ -155,6 +158,7 @@ func cmdEngine(ctx context.Context, args []string) error {
 	if err := backend.Check(ctx); err != nil {
 		return err
 	}
+	go local.logDevice(ctx, backend)
 	server, err := engine.NewServer(backend, token, local.work, engine.ServerLimits{
 		MaxUpload: *upload << 20, MaxDuration: *length, MaxJobs: *jobs, Abandoned: 2 * time.Minute,
 	})

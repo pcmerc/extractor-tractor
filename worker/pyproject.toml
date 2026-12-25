@@ -11,21 +11,7 @@ dependencies = [
     "torch>=2.10",
 ]
 
+# Where PyTorch comes from depends on the GPU: see scripts/lock-python.sh, which
+# adds to the end of this file.
 [tool.uv]
 package = false
-# Intel Macs are left out on purpose: PyTorch dropped them after 2.2, and
-# including them drags every other platform down to that old release.
-environments = [
-    "sys_platform == 'linux'",
-    "sys_platform == 'win32'",
-    "sys_platform == 'darwin' and platform_machine == 'arm64'",
-]
-
-# Only for requirements-cpu.lock; the other lock ignores this section.
-[tool.uv.sources]
-torch = { index = "pytorch-cpu" }
-
-[[tool.uv.index]]
-name = "pytorch-cpu"
-url = "https://download.pytorch.org/whl/cpu"
-explicit = true

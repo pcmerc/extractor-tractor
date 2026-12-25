@@ -20,7 +20,6 @@ import (
 	"time"
 
 	"github.com/pcmerc/extractor-tractor/internal/catalog"
-	"github.com/pcmerc/extractor-tractor/worker"
 )
 
 // Python returns the interpreter inside the environment under dir.
@@ -61,23 +60,16 @@ func CheckPython(ctx context.Context, python string) error {
 	return nil
 }
 
-// cpuIndex has the builds of PyTorch without GPU support. The lock file's hashes
-// decide what is accepted from it, as for every other source.
-const cpuIndex = "https://download.pytorch.org/whl/cpu"
-
 // InstallPython creates the environment under dir, or leaves it alone when it
-// is complete and matches this version of the program. With cpu set, PyTorch
-// comes without GPU support, which makes it much smaller.
-func InstallPython(ctx context.Context, python, dir string, cpu bool, out io.Writer) error {
-	lock, about, options := worker.Requirements, "several GB", []string(nil)
-	if cpu {
-		lock, about, options = worker.RequirementsCPU, "about 300 MB", []string{"--extra-index-url", cpuIndex}
+// is complete and matches this version of the program.
+func InstallPython(ctx context.Context, python, dir string, build Build, out io.Writer) error {
+	lock, index, size, err := build.source(runtime.GOOS)
+	if err != nil {
+		return err
 	}
 	sum := sha256.Sum256(lock)
-	want := hex.EncodeToString(sum[:])
-	venv := filepath.Join(dir, "venv")
-	marker := filepath.Join(venv, "installed")
-	if have, err := os.ReadFile(marker); err == nil && string(have) == want {
+	want := hex.EncodeToString(sum[:]) + " " + build.GPU + " " + strings.Join(build.Chips, ",")
+	if have, err := os.ReadFile(marker(dir)); err == nil && string(have) == want {
 		fmt.Fprintln(out, "Python environment is up to date.")
 		return nil
 	}
@@ -94,7 +86,7 @@ func InstallPython(ctx context.Context, python, dir string, cpu bool, out io.Wri
 		return err
 	}
 
-	fmt.Fprintf(out, "Installing the Python environment. The download is %s.\n", about)
+	fmt.Fprintf(out, "Installing the Python environment for %s. The download is %s.\n", build, size)
 	run := func(name string, args ...string) error {
 		cmd := exec.CommandContext(ctx, name, args...)
 		cmd.Stdout, cmd.Stderr = out, out
@@ -105,16 +97,19 @@ func InstallPython(ctx context.Context, python, dir string, cpu bool, out io.Wri
 		}
 		return nil
 	}
-	if err := run(python, "-I", "-m", "venv", "--clear", venv); err != nil {
+	if err := run(python, "-I", "-m", "venv", "--clear", filepath.Join(dir, "venv")); err != nil {
 		return err
 	}
 	// Ready-made packages only: building one would run its code during install.
-	install := append([]string{"-I", "-m", "pip", "install", "--require-hashes", "--only-binary", ":all:", "--no-deps",
-		"--no-cache-dir", "--no-input", "--disable-pip-version-check", "-r", requirements.Name()}, options...)
+	install := []string{"-I", "-m", "pip", "install", "--require-hashes", "--only-binary", ":all:", "--no-deps",
+		"--no-cache-dir", "--no-input", "--disable-pip-version-check", "-r", requirements.Name()}
+	if index != "" {
+		install = append(install, "--extra-index-url", pytorch+index)
+	}
 	if err := run(Python(dir), install...); err != nil {
 		return err
 	}
-	return os.WriteFile(marker, []byte(want), 0o644)
+	return os.WriteFile(marker(dir), []byte(want), 0o644)
 }
 
 // cleanEnv is the environment without settings that steer Python or pip.
