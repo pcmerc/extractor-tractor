@@ -16,7 +16,7 @@ as if it were already taken over.
 - ffmpeg gets one input file, one format chosen by us rather than detected, a
   short list of codecs, and no protocol but `file`.
 - On Linux, ffmpeg runs in a sandbox of its own: Landlock limits it to reading
-  that file and writing to one empty folder and blocks network connections;
+  that file and writing to one empty folder and blocks TCP connections;
   there are limits on memory, processor time, file size and open files; it gets
   no environment variables and can't gain privileges. `extractor-tractor doctor`
   says whether the system supports this. macOS and Windows have only the time
@@ -45,10 +45,12 @@ as if it were already taken over.
 - Someone else's song looks the same as one that doesn't exist.
 - A link to a shared song holds a random 256-bit secret, of which only the hash
   is stored. The secret sits behind the `#`, so browsers don't send it when they
-  open the page. It gives read access to that one song, by default only to
-  people who are signed in, and ends when the owner stops sharing, makes a new
-  link, deletes the song or is blocked. Anyone who may open a link can also pass
-  it on.
+  open the page, but the page's own requests for the song have it in their
+  address. This program never logs it; if you turn on access logs in your proxy,
+  leave out addresses below `/api/shared/`. The link gives read access to that
+  one song, by default only to people who are signed in, and ends when the owner
+  stops sharing, makes a new link, deletes the song or is blocked. Anyone who may
+  open a link can also pass it on.
 - Sign-in, registration, uploads, storage, daily use and the queue are limited.
 - https is required except on the same machine.
 - Songs are deleted on schedule, and at once when the user or the account is

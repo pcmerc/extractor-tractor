@@ -363,6 +363,9 @@ func TestSharing(t *testing.T) {
 					t.Fatal(err)
 				}
 				expect("old link", bob, "/api/shared/"+secret, http.StatusNotFound)
+				if view := alice.wait(job.ID); view.Shared {
+					t.Error("the song still says that it is shared")
+				}
 				return
 			}
 

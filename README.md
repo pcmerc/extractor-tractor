@@ -144,7 +144,8 @@ until its owner stops sharing or the song is deleted.
 
 By default only people with an account can open links. `SHARING=anyone` in
 `.env` (or `serve -sharing anyone`) drops that condition, and `off` removes the
-feature. Links that exist when you turn it off stop working.
+feature. Links that exist when you turn it off stop working, until you turn it
+on again.
 
 ### Your responsibility
 

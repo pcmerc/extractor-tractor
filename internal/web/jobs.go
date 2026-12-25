@@ -54,7 +54,7 @@ func (s *Server) view(r *http.Request, job store.Job) (jobView, error) {
 	view := jobView{
 		ID: job.ID, Title: job.Title, Model: job.Model, State: job.State, Created: job.CreatedAt, Expires: job.ExpiresAt,
 		Seconds: job.Result.Seconds, BPM: job.Result.BPM, FirstBeat: job.Result.FirstBeat, Stems: job.Result.Stems,
-		Shared: job.Shared,
+		Shared: job.Shared && s.config.Sharing != SharingOff,
 	}
 	switch job.State {
 	case store.Failed:
@@ -148,7 +148,8 @@ func (s *Server) postShare(w http.ResponseWriter, r *http.Request, user store.Us
 		return
 	}
 	slog.Info("song shared", "job", job.ID, "user", user.Username)
-	// The part after # never reaches a server, so it doesn't end up in logs.
+	// Browsers don't send the part after #, so opening the link doesn't put the
+	// secret in anyone's logs. The requests that the page then makes do carry it.
 	httpx.JSON(w, http.StatusCreated, map[string]string{"link": s.origin() + "/#/shared/" + secret})
 }
 
