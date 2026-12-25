@@ -50,7 +50,8 @@ extractor-tractor mix -mute guitar -speed 0.8 -key -2 "My Song - stems"
 | `4stem-hq` | vocals, drums, bass, other | Best quality, about four times slower. |
 
 `setup` downloads the default model; `setup -models all` gets the others too.
-If something doesn't work, `extractor-tractor doctor` says what is missing.
+Without a GPU, on four processor cores, the default takes a bit less time than
+the song lasts. If something doesn't work, `extractor-tractor doctor` says what is missing.
 macOS blocks downloaded programs that aren't signed; allow this one with
 `xattr -d com.apple.quarantine extractor-tractor`. Macs with an Intel processor
 can't run the engine, because PyTorch dropped them, but can use a remote one.
