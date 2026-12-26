@@ -7,14 +7,18 @@
 package coach
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"math"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/pcmerc/extractor-tractor/internal/music"
 )
 
 // Message is one turn of the conversation.
@@ -89,6 +93,8 @@ type Song struct {
 	Title   string
 	Seconds float64
 	BPM     float64
+	Key     *music.Key // nil when unknown
+	Chords  []music.Chord
 	Stems   []Stem
 }
 
@@ -151,11 +157,12 @@ Help the player learn and practise their part of the song described below. Give 
 - mute, solo and volume for each track
 - speed from 50% to 150%, without changing pitch
 - key change of up to 12 semitones either way
-- looping a section between two points
-- a count-in at the song's tempo
+- looping a section between two points, and saving it under a name
+- a speed trainer, which starts the loop slowly and speeds it up after every few repeats
+- a count-in and a metronome that follow the song's beats
 - exporting the current mix as a backing track
 
-You cannot hear the recording and you know only the facts below. The tempo is an estimate and may be half or double the real one. Do not state chords, tabs, lyrics or structure as fact unless the player told you; if you know a famous song by that title you may offer what you remember, marked as something to check by ear. Do not reproduce lyrics or full transcriptions.
+You cannot hear the recording and you know only the facts below. A program estimated the tempo, key and chords from the recording. The tempo may be half or double the real one, the key may be a related one, and some chords will be wrong or missing, so when you build on them, tell the player to check them by ear, and believe the player if they hear something else. Do not state tabs, lyrics or structure as fact unless the player told you, nor chords that are not listed below; if you know a famous song by that title you may offer what you remember, marked as something to check by ear. Do not reproduce lyrics or full transcriptions.
 
 Keep answers short, usually under 150 words. Write plain text without Markdown headings, tables or links. For steps, use short numbered lines.`
 
@@ -172,6 +179,11 @@ func system(song Song, practice Practice) string {
 		fmt.Fprintf(&b, "- Estimated tempo: %.0f BPM\n", song.BPM)
 	} else {
 		b.WriteString("- Estimated tempo: unknown\n")
+	}
+	if song.Key != nil && len(song.Chords) > 0 {
+		writeChords(&b, song, practice)
+	} else {
+		b.WriteString("- Key and chords: unknown\n")
 	}
 	b.WriteString("- Tracks:")
 	for i, stem := range song.Stems {
@@ -192,6 +204,46 @@ func system(song Song, practice Practice) string {
 		fmt.Fprintf(&b, "- Muted: %s\n", strings.Join(practice.Muted, ", "))
 	}
 	return b.String()
+}
+
+const maxChords = 200 // in one question
+
+// writeChords lists the chords as the player hears them now. In a loop these are
+// the ones in it, and in a very long song the ones nearby.
+func writeChords(b *strings.Builder, song Song, practice Practice) {
+	key, chords, which := song.Key.Up(practice.Semitones), song.Chords, "whole song"
+	// The chord that is played at some time.
+	at := func(time float64) int {
+		i, _ := slices.BinarySearchFunc(chords, time, func(c music.Chord, t float64) int { return cmp.Compare(c.Start, t) })
+		if i < len(chords) && chords[i].Start == time {
+			return i
+		}
+		return max(0, i-1)
+	}
+	if practice.LoopEnd > practice.LoopStart {
+		// A loop that ends just after a chord change is meant to end on it.
+		first, last := at(practice.LoopStart), at(practice.LoopEnd-0.1)
+		chords, which = chords[first:max(first, last)+1], "in the loop"
+	}
+	if len(chords) > maxChords {
+		first := min(max(0, at(practice.Position)-maxChords/4), len(chords)-maxChords)
+		chords, which = chords[first:first+maxChords], "around the current position"
+	}
+	fmt.Fprintf(b, "- Estimated key: %s\n- Estimated chords (%s), each with the time at which it starts:", key, which)
+	for i, chord := range chords {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		name := key.Name(chord.Up(practice.Semitones))
+		if chord.Kind == music.Silent {
+			name = "nothing"
+		}
+		fmt.Fprintf(b, " %s %s", clock(chord.Start), name)
+	}
+	b.WriteByte('\n')
+	if practice.Semitones != 0 {
+		b.WriteString("  Key and chords are given as heard now, with the player's key change applied.\n")
+	}
 }
 
 // Ask streams an answer through emit. The conversation must have passed

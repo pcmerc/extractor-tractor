@@ -1,6 +1,7 @@
 // Accounts, the song library and moving between pages.
 import { $, api, ApiError, confirmDialog, h, notify } from "./dom.js";
 import { clock } from "./math.js";
+import { keyName } from "./music.js";
 import { songPage } from "./song.js";
 
 let session;
@@ -21,6 +22,7 @@ function drawBar() {
 }
 
 async function signOut() {
+  leave(); // saves what the player still has to save
   await api("POST", "/api/logout").catch(() => {});
   location.hash = "#/";
   location.reload();
@@ -126,7 +128,7 @@ function status(job) {
     case "failed":
       return job.error;
     default:
-      return `${clock(job.seconds)}${job.bpm ? ` · ${Math.round(job.bpm)} BPM` : ""} · ${daysLeft(job.expires)}${job.shared ? " · shared" : ""}`;
+      return `${clock(job.seconds)}${job.bpm ? ` · ${Math.round(job.bpm)} BPM` : ""}${job.key ? ` · ${keyName(job.key)}` : ""} · ${daysLeft(job.expires)}${job.shared ? " · shared" : ""}`;
   }
 }
 

@@ -1,0 +1,168 @@
+package web
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+
+	"github.com/pcmerc/extractor-tractor/internal/httpx"
+	"github.com/pcmerc/extractor-tractor/internal/store"
+)
+
+// practice is how the owner of a song last practised it. It is kept here rather
+// than in the browser so that it is the same on all their devices.
+type practice struct {
+	Player   *playerSettings `json:"player,omitempty"`
+	Sections []section       `json:"sections,omitempty"`
+}
+
+type section struct {
+	Name  string  `json:"name"`
+	Start float64 `json:"start"`
+	End   float64 `json:"end"`
+}
+
+type playerSettings struct {
+	Tracks    []trackSettings `json:"tracks"`
+	Rate      float64         `json:"rate"`
+	Semitones int             `json:"semitones"`
+	Loop      *span           `json:"loop"`
+	LoopOn    bool            `json:"loopOn"`
+	Beats     int             `json:"beats"` // of the count-in
+	BPM       float64         `json:"bpm"`
+	Tapped    *float64        `json:"tapped"` // when the user tapped a beat
+	Metronome bool            `json:"metronome"`
+	Click     float64         `json:"click"` // loudness of the clicks
+	Trainer   trainer         `json:"trainer"`
+}
+
+type trackSettings struct {
+	Name   string  `json:"name"`
+	Mute   bool    `json:"mute"`
+	Solo   bool    `json:"solo"`
+	Volume float64 `json:"volume"`
+}
+
+type span struct {
+	Start float64 `json:"start"`
+	End   float64 `json:"end"`
+}
+
+// trainer speeds a loop up from one speed to another, by a step every so many
+// passes.
+type trainer struct {
+	From  float64 `json:"from"`
+	To    float64 `json:"to"`
+	Step  float64 `json:"step"`
+	Every int     `json:"every"`
+}
+
+const (
+	maxSections    = 50
+	maxSectionName = 60
+	minSpan        = 0.25 // seconds
+)
+
+var errPractice = errors.New("practice settings out of range")
+
+func between(value, low, high float64) bool { return value >= low && value <= high }
+
+// Rounding in the browser may put the end of a song a little late.
+func (s span) valid(seconds float64) bool {
+	return s.Start >= 0 && s.End-s.Start >= minSpan-1e-6 && s.End <= seconds+0.1
+}
+
+func (p *playerSettings) check(job store.Job) error {
+	ok := len(p.Tracks) <= len(job.Result.Stems) && between(p.Rate, 0.5, 1.5) && p.Semitones >= -12 && p.Semitones <= 12 &&
+		(p.Loop == nil || p.Loop.valid(job.Result.Seconds)) && (p.Loop != nil || !p.LoopOn) &&
+		p.Beats >= 0 && p.Beats <= 8 && (p.BPM == 0 || between(p.BPM, 30, 300)) &&
+		(p.Tapped == nil || between(*p.Tapped, 0, job.Result.Seconds+0.1)) && between(p.Click, 0, 1) &&
+		between(p.Trainer.From, 0.5, 1.5) && between(p.Trainer.To, 0.5, 1.5) && between(p.Trainer.Step, 0.01, 0.5) &&
+		p.Trainer.Every >= 1 && p.Trainer.Every <= 20
+	for _, track := range p.Tracks {
+		known := false
+		for _, stem := range job.Result.Stems {
+			known = known || stem.Name == track.Name
+		}
+		ok = ok && known && between(track.Volume, 0, 1)
+	}
+	if !ok {
+		return errPractice
+	}
+	return nil
+}
+
+func (s *Server) practice(r *http.Request, job store.Job) (*practice, error) {
+	player, sections, err := s.store.Practice(r.Context(), job.UserID, job.ID)
+	if err != nil || player == "" && sections == "" {
+		return nil, err
+	}
+	var saved practice
+	if player != "" {
+		err = json.Unmarshal([]byte(player), &saved.Player)
+	}
+	if sections != "" {
+		err = errors.Join(err, json.Unmarshal([]byte(sections), &saved.Sections))
+	}
+	return &saved, err
+}
+
+// patchPractice saves the settings, the sections or both; what is missing stays
+// as it is. Only values that were understood and checked are stored, never the
+// text that the browser sent.
+func (s *Server) patchPractice(w http.ResponseWriter, r *http.Request, user store.User) {
+	job, _, ok := s.done(w, r, s.ownJob)
+	if !ok {
+		return
+	}
+	var body struct {
+		Player   *playerSettings `json:"player"`
+		Sections *[]section      `json:"sections"`
+	}
+	if err := httpx.ReadJSON(w, r, &body); err != nil {
+		badRequest(w, "That request could not be read.")
+		return
+	}
+	var player, sections string
+	if body.Player != nil {
+		if err := body.Player.check(job); err != nil {
+			badRequest(w, "Those settings can't be saved.")
+			return
+		}
+		data, err := json.Marshal(body.Player)
+		if err != nil {
+			internal(w, r, err)
+			return
+		}
+		player = string(data)
+	}
+	if body.Sections != nil {
+		list := *body.Sections
+		if len(list) > maxSections {
+			badRequest(w, "A song can have up to 50 sections.")
+			return
+		}
+		for i := range list {
+			list[i].Name = cleanText(list[i].Name, maxSectionName)
+			if list[i].Name == "" {
+				badRequest(w, "Give the section a name.")
+				return
+			}
+			if !(span{list[i].Start, list[i].End}).valid(job.Result.Seconds) {
+				badRequest(w, "That section can't be saved.")
+				return
+			}
+		}
+		data, err := json.Marshal(append([]section{}, list...)) // never "null"
+		if err != nil {
+			internal(w, r, err)
+			return
+		}
+		sections = string(data)
+	}
+	if err := s.store.SavePractice(r.Context(), user.ID, job.ID, player, sections); err != nil && !errors.Is(err, store.ErrNotFound) {
+		internal(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}

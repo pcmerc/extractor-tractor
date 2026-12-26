@@ -15,6 +15,7 @@ import (
 	"github.com/pcmerc/extractor-tractor/internal/catalog"
 	"github.com/pcmerc/extractor-tractor/internal/engine"
 	"github.com/pcmerc/extractor-tractor/internal/media"
+	"github.com/pcmerc/extractor-tractor/internal/music"
 )
 
 func cmdSeparate(ctx context.Context, args []string) error {
@@ -64,6 +65,9 @@ func cmdSeparate(ctx context.Context, args []string) error {
 	return nil
 }
 
+// chordSheet is the file next to the tracks that lists the chords.
+const chordSheet = "chords.txt"
+
 func separateOne(ctx context.Context, separator engine.Backend, file, out string, force bool, req engine.Request) error {
 	if info, err := os.Stat(file); err != nil {
 		return err
@@ -106,6 +110,23 @@ func separateOne(ctx context.Context, separator engine.Backend, file, out string
 			return err
 		}
 	}
+	chords := ""
+	if result.Key != nil && len(result.Chords) > 0 {
+		chords = "; chords are in " + chordSheet
+		sheet := filepath.Join(folder, chordSheet)
+		if _, err := os.Lstat(sheet); err == nil && !force {
+			// The user may have corrected it since the tracks were made in another format.
+			chords = "; kept the " + chordSheet + " that was there"
+		} else {
+			path := filepath.Join(partial, chordSheet)
+			if err := os.WriteFile(path, []byte(music.Sheet(*result.Key, result.Chords)), 0o644); err != nil {
+				return err
+			}
+			if err := os.Rename(path, sheet); err != nil {
+				return err
+			}
+		}
+	}
 	fmt.Println(folder)
 	for _, stem := range req.Model.Stems {
 		i := slices.IndexFunc(result.Stems, func(s engine.Stem) bool { return s.Name == stem })
@@ -117,6 +138,9 @@ func separateOne(ctx context.Context, separator engine.Backend, file, out string
 	}
 	if result.BPM > 0 {
 		fmt.Printf("  about %.0f BPM\n", result.BPM)
+	}
+	if chords != "" {
+		fmt.Printf("  probably in %s%s\n", result.Key, chords)
 	}
 	return nil
 }

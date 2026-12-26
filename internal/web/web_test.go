@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
@@ -15,6 +16,8 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -256,7 +259,7 @@ func TestWholeJourney(t *testing.T) {
 		t.Fatalf("got %d %+v", status, job)
 	}
 	job = alice.wait(job.ID)
-	if job.State != store.Done || len(job.Stems) != 6 || job.BPM != 120 || job.Title != "b>" {
+	if job.State != store.Done || len(job.Stems) != 6 || job.BPM != 120 || job.Key == nil || job.Key.String() != "A minor" || job.Title != "b>" {
 		t.Fatalf("got %+v", job)
 	}
 	if _, err := os.Stat(filepath.Join(a.server.dir, job.ID, "input")); !errors.Is(err, os.ErrNotExist) {
@@ -312,13 +315,106 @@ func TestEveryPrivateRouteNeedsSignIn(t *testing.T) {
 	c := a.client()
 	for _, target := range []string{
 		"GET /api/jobs", "POST /api/jobs?model=6stem", "GET /api/jobs/x", "DELETE /api/jobs/x", "GET /api/jobs/x/stems/drums.mp3",
-		"GET /api/jobs/x/archive", "POST /api/jobs/x/coach", "POST /api/jobs/x/share", "DELETE /api/jobs/x/share",
+		"GET /api/jobs/x/archive", "PATCH /api/jobs/x/practice", "POST /api/jobs/x/coach", "POST /api/jobs/x/share", "DELETE /api/jobs/x/share",
 		"GET /api/shared/x", "GET /api/shared/x/stems/drums.mp3", "GET /api/shared/x/archive", "POST /api/account/password", "POST /api/account/delete",
 	} {
 		method, path, _ := strings.Cut(target, " ")
 		if status, _, _ := c.send(method, path, strings.NewReader("{}"), nil); status != http.StatusUnauthorized {
 			t.Errorf("%s: got %d", target, status)
 		}
+	}
+}
+
+func TestPractice(t *testing.T) {
+	a := start(t, enginetest.New(t, enginetest.Works), func(c *Config) { c.Sharing = SharingAnyone })
+	alice, bob := a.user("alice"), a.user("bob")
+	_, job := alice.upload(enginetest.Song(t, "mp3"), "Song.mp3")
+	path := "/api/jobs/" + job.ID
+	if status, _ := alice.json("PATCH", path+"/practice", map[string]any{}); status != http.StatusConflict {
+		t.Errorf("unfinished song: got %d", status)
+	}
+	alice.wait(job.ID)
+
+	get := func(c *client, path string) jobView {
+		t.Helper()
+		var view jobView
+		if status, data, _ := c.send("GET", path, nil, nil); status != http.StatusOK || json.Unmarshal(data, &view) != nil {
+			t.Fatalf("got %d %s", status, data)
+		}
+		return view
+	}
+	if view := get(alice, path); view.Practice != nil || len(view.Beats) != 6 {
+		t.Errorf("new song: %+v", view)
+	}
+
+	// settings returns valid ones with some values replaced.
+	settings := func(change map[string]any) map[string]any {
+		player := map[string]any{
+			"tracks": []any{map[string]any{"name": "guitar", "mute": true, "solo": false, "volume": 0.5}}, "rate": 0.75, "semitones": -2,
+			"loop": map[string]any{"start": 1, "end": 2.5}, "loopOn": true, "beats": 4, "bpm": 120, "tapped": nil, "metronome": true, "click": 0.7,
+			"trainer": map[string]any{"from": 0.7, "to": 1, "step": 0.05, "every": 2},
+		}
+		maps.Copy(player, change)
+		return map[string]any{"player": player}
+	}
+	mark := func(name string, start, end float64) map[string]any {
+		return map[string]any{"name": name, "start": start, "end": end}
+	}
+	if status, reply := alice.json("PATCH", path+"/practice", settings(nil)); status != http.StatusNoContent {
+		t.Fatalf("settings: %d %v", status, reply)
+	}
+	if status, reply := alice.json("PATCH", path+"/practice", map[string]any{"sections": []any{mark(" Solo\n\u202e ", 1, 2)}}); status != http.StatusNoContent {
+		t.Fatalf("sections: %d %v", status, reply)
+	}
+	view := get(alice, path)
+	if view.Practice == nil || view.Practice.Player.Rate != 0.75 || !view.Practice.Player.Tracks[0].Mute || view.Practice.Player.Loop.End != 2.5 ||
+		len(view.Practice.Sections) != 1 || view.Practice.Sections[0] != (section{"Solo", 1, 2}) {
+		t.Errorf("got %+v", view.Practice)
+	}
+
+	// Nobody else sees them, not even with a link to the song.
+	_, reply := alice.json("POST", path+"/share", nil)
+	_, secret, _ := strings.Cut(reply["link"].(string), "/#/shared/")
+	if view := get(bob, "/api/shared/"+secret); view.Practice != nil || len(view.Beats) != 6 || view.Key == nil || len(view.Chords) != 2 {
+		t.Errorf("behind the link: %+v", view)
+	}
+	if status, _ := bob.json("PATCH", path+"/practice", settings(nil)); status != http.StatusNotFound {
+		t.Errorf("bob: got %d", status)
+	}
+
+	bad := map[string]map[string]any{
+		"rate":            settings(map[string]any{"rate": 9}),
+		"semitones":       settings(map[string]any{"semitones": 13}),
+		"track":           settings(map[string]any{"tracks": []any{map[string]any{"name": "<script>", "volume": 1}}}),
+		"volume":          settings(map[string]any{"tracks": []any{map[string]any{"name": "bass", "volume": 2}}}),
+		"many tracks":     settings(map[string]any{"tracks": slices.Repeat([]any{map[string]any{"name": "bass", "volume": 1}}, 7)}),
+		"loop":            settings(map[string]any{"loop": map[string]any{"start": 2, "end": 1}}),
+		"loop after end":  settings(map[string]any{"loop": map[string]any{"start": 2, "end": 100}}),
+		"loop on nothing": settings(map[string]any{"loop": nil}),
+		"tapped":          settings(map[string]any{"tapped": -1}),
+		"trainer":         settings(map[string]any{"trainer": map[string]any{"from": 0.7, "to": 1, "step": 0, "every": 2}}),
+		"unknown":         settings(map[string]any{"note": strings.Repeat("x", 1000)}),
+		"no name":         {"sections": []any{mark("\u202e", 1, 2)}},
+		"backwards":       {"sections": []any{mark("A", 2, 1)}},
+		"too many":        {"sections": slices.Repeat([]any{mark("A", 1, 2)}, 51)},
+		"huge":            {"sections": []any{mark(strings.Repeat("x", 70<<10), 1, 2)}},
+	}
+	for name, body := range bad {
+		if status, _ := alice.json("PATCH", path+"/practice", body); status != http.StatusBadRequest {
+			t.Errorf("%s: got %d", name, status)
+		}
+	}
+	if after := get(alice, path); !reflect.DeepEqual(after.Practice, view.Practice) {
+		t.Errorf("refused changes had an effect: %+v", after.Practice)
+	}
+	// Removing the last section is possible, and long names are cut.
+	alice.json("PATCH", path+"/practice", map[string]any{"sections": []any{mark(strings.Repeat("ü", 100), 0, 1)}})
+	if name := get(alice, path).Practice.Sections[0].Name; name != strings.Repeat("ü", 60) {
+		t.Errorf("name: %q", name)
+	}
+	alice.json("PATCH", path+"/practice", map[string]any{"sections": []any{}})
+	if view := get(alice, path); len(view.Practice.Sections) != 0 || view.Practice.Player == nil {
+		t.Errorf("after removing the last section: %+v", view.Practice)
 	}
 }
 
@@ -382,7 +478,7 @@ func TestSharing(t *testing.T) {
 			expect("wrong link", bob, "/api/shared/nope", http.StatusNotFound)
 			expect("job ID as link", bob, "/api/shared/"+job.ID, http.StatusNotFound)
 			// The link opens the song but gives no other rights over it.
-			for _, target := range []string{"GET " + own, "DELETE " + own, "DELETE " + first, "POST " + own + "/coach", "POST " + first + "/coach", "POST " + first + "/share"} {
+			for _, target := range []string{"GET " + own, "DELETE " + own, "DELETE " + first, "POST " + own + "/coach", "POST " + first + "/coach", "POST " + first + "/share", "PATCH " + own + "/practice", "PATCH " + first + "/practice"} {
 				method, path, _ := strings.Cut(target, " ")
 				if status, _, _ := bob.send(method, path, strings.NewReader("{}"), nil); status < 400 {
 					t.Errorf("bob, %s: got %d", target, status)

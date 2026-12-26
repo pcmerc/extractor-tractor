@@ -4,8 +4,10 @@ Splits a song into separate tracks for vocals, drums, bass, guitar, piano and
 everything else, so that you can mute your own part and play along.
 
 - **Web application** with accounts and a practice player: mute, solo and volume
-  for each track, 50 to 150% speed without changing pitch, key changes, looping,
-  count-in, and export of your own backing track.
+  for each track, 50 to 150% speed without changing pitch, key changes, named
+  sections to loop, a speed trainer, a metronome that follows the band, and
+  export of your own backing track.
+- **Key and chords**, found in the recording and shown while the song plays.
 - **Sharing**: a private link that lets your bandmates open a song in the player
   and download its tracks.
 - **Command line** for your own files.
@@ -138,6 +140,38 @@ extractor-tractor serve
 
 Then open <http://localhost:8080>.
 
+### Practising
+
+- **Sections:** drag across the tracks to loop a part, then save the loop under
+  a name. A click on the name takes you back to it.
+- **Speed trainer:** plays the loop slowly and speeds it up by itself, for
+  example from 70 to 100%, 5% faster after every second time.
+- **Metronome:** clicks on the beats that were found in the recording, so it
+  stays with a band that speeds up or slows down. If it clicks between the beats
+  or at another tempo than you would, tap along with the song: press T on every
+  beat, a few times.
+- **On all your devices:** sections, volumes, speed and the other settings of
+  your own songs are stored with the song on the server. For songs that someone
+  shared with you, they stay in your browser until you sign out.
+
+Songs that were separated by version 0.2 or older have no beats and chords. The
+metronome then clicks evenly at their tempo, which can drift from the band;
+upload such a song again to change that.
+
+### Key and chords
+
+The chords pass by above the tracks, with a line at every beat, and follow the
+key change. Click one to go there. On the command line, `separate` writes them
+to `chords.txt`, next to the tracks, and keeps one that is there already unless
+you use `-force`.
+
+They are estimates, so check them by ear. Only major, minor and seventh chords
+are told apart, and anything else gets the nearest of those names. With 180
+recordings of a single guitar whose chords are known, the root and major or
+minor were right 77% of the time, and the key in 131 of them. The same
+recordings helped to tune the program, so expect a bit less. Songs with nothing
+but drums or voices get no chords.
+
 ### On the internet
 
 You need a server with Docker, about 8 GB of memory and 15 GB of disk space (30 GB
@@ -177,7 +211,8 @@ accounts and songs.
 ### Sharing songs
 
 *Share* on a song's page creates a link. Whoever opens it gets the same player
-and can download the tracks, but can't change or delete anything. The link works
+and can download the tracks, but can't change or delete anything, and doesn't
+see your sections and settings. The link works
 until its owner stops sharing or the song is deleted.
 
 By default only people with an account can open links. `SHARING=anyone` in
@@ -195,8 +230,8 @@ address for complaints.
 ## Practice coach
 
 Off by default. It answers questions about practising the song on the page. It
-receives the questions, the song's title, length, tempo and tracks, and the
-player's settings, never the recording. The page tells users where the answers
+receives the questions, the song's title, length, tempo, key, chords and tracks,
+and the player's settings, never the recording. The page tells users where the answers
 come from.
 
 With Claude:
@@ -241,6 +276,7 @@ python -m pytest worker
 | `internal/media`, `internal/sandbox` | ffmpeg, and the cage it runs in |
 | `internal/catalog` | the models, pinned by hash |
 | `internal/coach` | practice coach |
+| `internal/music` | names of keys and chords |
 | `worker` | the Python part that runs the model |
 
 [SECURITY.md](SECURITY.md) describes what is protected and how.

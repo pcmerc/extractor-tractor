@@ -95,7 +95,7 @@ func (r *Remote) call(ctx context.Context, method, path string, into any) error 
 	if into == nil {
 		return nil
 	}
-	if err := json.NewDecoder(io.LimitReader(response.Body, 64<<10)).Decode(into); err != nil {
+	if err := json.NewDecoder(io.LimitReader(response.Body, maxResult)).Decode(into); err != nil {
 		return &Error{Code: CodeUnreachable, Cause: err}
 	}
 	return nil

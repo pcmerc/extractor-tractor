@@ -144,6 +144,47 @@ func TestSecretsAreNotStored(t *testing.T) {
 	}
 }
 
+func TestPractice(t *testing.T) {
+	s, ctx := open(t), t.Context()
+	alice, bob := addUser(t, s, "alice"), addUser(t, s, "bob")
+	s.CreateJob(ctx, "a1", alice.ID, "Song", "6stem", generous)
+	if err := s.SavePractice(ctx, alice.ID, "a1", "p1", ""); !errors.Is(err, ErrNotFound) {
+		t.Errorf("saving for an unfinished song: %v", err)
+	}
+	s.NextJob(ctx)
+	s.FinishJob(ctx, "a1", engine.Result{}, "")
+	expect := func(user int64, player, sections string) {
+		t.Helper()
+		if gotPlayer, gotSections, err := s.Practice(ctx, user, "a1"); gotPlayer != player || gotSections != sections || err != nil {
+			t.Errorf("got %q, %q, %v; want %q, %q", gotPlayer, gotSections, err, player, sections)
+		}
+	}
+	save := func(player, sections string) {
+		t.Helper()
+		if err := s.SavePractice(ctx, alice.ID, "a1", player, sections); err != nil {
+			t.Fatal(err)
+		}
+	}
+	expect(alice.ID, "", "")
+	save("p1", "")
+	save("", "s1")
+	expect(alice.ID, "p1", "s1")
+	save("p2", "")
+	expect(alice.ID, "p2", "s1")
+	expect(bob.ID, "", "")
+	if err := s.SavePractice(ctx, bob.ID, "a1", "evil", "evil"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("bob can change alice's settings: %v", err)
+	}
+	expect(alice.ID, "p2", "s1")
+	if err := s.DeleteJob(ctx, alice.ID, "a1"); err != nil {
+		t.Fatal(err)
+	}
+	var left int
+	if s.db.QueryRow(`SELECT COUNT(*) FROM practice`).Scan(&left); left != 0 {
+		t.Error("settings outlived their song")
+	}
+}
+
 func TestJobsBelongToTheirUser(t *testing.T) {
 	s, ctx := open(t), t.Context()
 	alice, bob := addUser(t, s, "alice"), addUser(t, s, "bob")

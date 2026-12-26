@@ -2,12 +2,12 @@
 // so that the two can never be out of step with each other.
 package worker
 
-import _ "embed"
+import "embed"
 
-// Script is separate.py.
+// Scripts holds the Python code. separate.py is the one to run.
 //
-//go:embed separate.py
-var Script []byte
+//go:embed separate.py analyze.py
+var Scripts embed.FS
 
 // Hash-pinned dependency lists for the Python environment. They differ in what
 // PyTorch is built for.

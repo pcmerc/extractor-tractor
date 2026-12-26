@@ -82,6 +82,14 @@ CREATE TABLE IF NOT EXISTS shares (
 	created_at INTEGER NOT NULL
 ) STRICT, WITHOUT ROWID;
 
+-- How the owner last practised a song: the settings of the player and the
+-- sections they marked, both as JSON. It goes away with the song.
+CREATE TABLE IF NOT EXISTS practice (
+	job_id   TEXT PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE,
+	player   TEXT NOT NULL DEFAULT '',
+	sections TEXT NOT NULL DEFAULT ''
+) STRICT, WITHOUT ROWID;
+
 -- What each user has done today. Kept apart from jobs so that deleting a job
 -- does not give its quota back.
 CREATE TABLE IF NOT EXISTS usage (
