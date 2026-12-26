@@ -14,6 +14,7 @@ import (
 
 	"github.com/pcmerc/extractor-tractor/internal/catalog"
 	"github.com/pcmerc/extractor-tractor/internal/engine"
+	"github.com/pcmerc/extractor-tractor/internal/music"
 	"github.com/pcmerc/extractor-tractor/internal/sandbox"
 )
 
@@ -97,7 +98,10 @@ func fake(mode string, args []string) int {
 		}
 		stems = append(stems, engine.Stem{Name: name, LevelDB: level})
 	}
-	json.NewEncoder(os.Stdout).Encode(map[string]any{"type": "result", "stems": stems, "bpm": 120, "first_beat": 0.25, "beats": []float64{0.25, 0.75, 1.25, 1.75, 2.25, 2.75}})
+	json.NewEncoder(os.Stdout).Encode(map[string]any{
+		"type": "result", "stems": stems, "bpm": 120, "first_beat": 0.25, "beats": []float64{0.25, 0.75, 1.25, 1.75, 2.25, 2.75},
+		"key": music.Key{Root: 9, Minor: true}, "chords": []music.Chord{{Start: 0, Root: 9, Kind: music.Min}, {Start: 1.25, Root: 5, Kind: music.Maj}},
+	})
 	return 0
 }
 

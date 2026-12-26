@@ -259,7 +259,7 @@ func TestWholeJourney(t *testing.T) {
 		t.Fatalf("got %d %+v", status, job)
 	}
 	job = alice.wait(job.ID)
-	if job.State != store.Done || len(job.Stems) != 6 || job.BPM != 120 || job.Title != "b>" {
+	if job.State != store.Done || len(job.Stems) != 6 || job.BPM != 120 || job.Key == nil || job.Key.String() != "A minor" || job.Title != "b>" {
 		t.Fatalf("got %+v", job)
 	}
 	if _, err := os.Stat(filepath.Join(a.server.dir, job.ID, "input")); !errors.Is(err, os.ErrNotExist) {
@@ -375,7 +375,7 @@ func TestPractice(t *testing.T) {
 	// Nobody else sees them, not even with a link to the song.
 	_, reply := alice.json("POST", path+"/share", nil)
 	_, secret, _ := strings.Cut(reply["link"].(string), "/#/shared/")
-	if view := get(bob, "/api/shared/"+secret); view.Practice != nil || len(view.Beats) != 6 {
+	if view := get(bob, "/api/shared/"+secret); view.Practice != nil || len(view.Beats) != 6 || view.Key == nil || len(view.Chords) != 2 {
 		t.Errorf("behind the link: %+v", view)
 	}
 	if status, _ := bob.json("PATCH", path+"/practice", settings(nil)); status != http.StatusNotFound {

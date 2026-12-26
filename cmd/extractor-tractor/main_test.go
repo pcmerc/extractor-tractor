@@ -31,10 +31,12 @@ func TestSeparateOne(t *testing.T) {
 	backend, song, out := enginetest.New(t, enginetest.Works), enginetest.Song(t, "wav"), t.TempDir()
 	model, _ := catalog.Find("4stem")
 	flac, _ := media.FindFormat("flac")
-	run := func(backend engine.Backend, force bool) error {
+	mp3, _ := media.FindFormat("mp3")
+	runAs := func(format media.Format, backend engine.Backend, force bool) error {
 		return separateOne(context.Background(), backend, song, out, force,
-			engine.Request{Input: song, Model: model, Formats: []media.Format{flac}, MaxDuration: 60e9})
+			engine.Request{Input: song, Model: model, Formats: []media.Format{format}, MaxDuration: 60e9})
 	}
+	run := func(backend engine.Backend, force bool) error { return runAs(flac, backend, force) }
 	folder := filepath.Join(out, strings.TrimSuffix(filepath.Base(song), ".wav")+" - stems")
 
 	if err := run(enginetest.New(t, enginetest.Fails), false); err == nil {
@@ -51,14 +53,29 @@ func TestSeparateOne(t *testing.T) {
 	for _, entry := range entries {
 		names = append(names, entry.Name())
 	}
-	if !slices.Equal(names, []string{"bass.flac", "drums.flac", "other.flac", "vocals.flac"}) {
+	if !slices.Equal(names, []string{"bass.flac", "chords.txt", "drums.flac", "other.flac", "vocals.flac"}) {
 		t.Errorf("got %q", names)
+	}
+	if sheet, _ := os.ReadFile(filepath.Join(folder, "chords.txt")); !strings.Contains(string(sheet), "Key: A minor") || !strings.Contains(string(sheet), "0:01.2  F\n") {
+		t.Errorf("chords: %q", sheet)
 	}
 	if err := run(backend, false); err == nil {
 		t.Error("existing tracks were replaced without -force")
 	}
+	// Corrections by hand survive making the tracks in another format.
+	sheet := filepath.Join(folder, "chords.txt")
+	os.WriteFile(sheet, []byte("mine"), 0o600)
+	if err := runAs(mp3, backend, false); err != nil {
+		t.Error(err)
+	}
+	if got, _ := os.ReadFile(sheet); string(got) != "mine" {
+		t.Errorf("chords.txt was replaced without -force: %q", got)
+	}
 	if err := run(backend, true); err != nil {
 		t.Error(err)
+	}
+	if got, _ := os.ReadFile(sheet); string(got) == "mine" {
+		t.Error("chords.txt was not replaced with -force")
 	}
 
 	mix := filepath.Join(out, "mix.wav")

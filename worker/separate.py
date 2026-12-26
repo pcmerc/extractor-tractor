@@ -297,22 +297,31 @@ def separate(job: Job) -> None:
     emit("progress", stage="writing", fraction=0.0)
     result: list[dict[str, Any]] = []
     rhythm = None
+    harmony, bass = np.zeros(length, dtype=np.float32), None
+
+    def level_db(rms: float) -> float:
+        """Loudness against the full mix. Very low values mean that the
+        instrument is probably not in the song at all."""
+        return round(20 * float(np.log10(max(rms / gain / mix_rms, 1e-6))), 1)
+
     for name, stem in zip(model.sources, stems):
-        rms = float(stem.square().mean().sqrt()) / gain
-        result.append(
-            {
-                "name": name,
-                # Loudness against the full mix. Very low values mean that the
-                # instrument is probably not in the song at all.
-                "level_db": round(20 * float(np.log10(max(rms / mix_rms, 1e-6))), 1),
-            }
-        )
+        result.append({"name": name, "level_db": level_db(float(stem.square().mean().sqrt()))})
         stem.T.contiguous().numpy().astype("<f4", copy=False).tofile(job.out / f"{name}.f32")
-        if name == "drums" and result[-1]["level_db"] > -30:
+        present = result[-1]["level_db"] > -30
+        if name == "drums" and present:
             rhythm = analyze.find_beats(stem.mean(0).numpy(), SAMPLE_RATE)
+        if name not in ("drums", "vocals"):
+            harmony += stem.mean(0).numpy()
+        if name == "bass" and present:
+            bass = stem.mean(0).numpy()
     if rhythm is None:
         rhythm = analyze.find_beats(mix.mean(0).numpy(), SAMPLE_RATE)
     bpm, beats = rhythm or (None, [])
+    # Songs with nothing but drums or voices have no chords. What leaks from them
+    # into the other tracks added up to -17 dB and less when measured.
+    key, chords = None, []
+    if level_db(float(np.sqrt(np.mean(harmony**2)))) > -15:
+        key, chords = analyze.find_chords(harmony, bass, SAMPLE_RATE, beats)
 
     emit(
         "result",
@@ -321,6 +330,8 @@ def separate(job: Job) -> None:
         bpm=bpm,
         first_beat=beats[0] if beats else None,
         beats=beats,
+        key=key,
+        chords=chords,
     )
 
 

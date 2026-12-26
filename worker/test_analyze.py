@@ -50,3 +50,54 @@ def test_beats_go_on_while_nobody_plays():
 def test_no_beats_in_silence_or_short_audio():
     assert analyze.find_beats(np.zeros(RATE * 30, np.float32), RATE) is None
     assert analyze.find_beats(clicks(np.arange(0, 2, 0.5), 2), RATE) is None
+
+
+def band(chords, seconds_each: float, detune: float = 0.0) -> tuple[np.ndarray, np.ndarray]:
+    """Play chords, given as (root, intervals), with overtones. Returns the
+    whole band and the bass alone."""
+    time = np.arange(int(seconds_each * RATE)) / RATE
+
+    def note(midi: float) -> np.ndarray:
+        pitch = 440 * 2 ** ((midi + detune - 69) / 12)
+        return sum(np.sin(2 * np.pi * pitch * k * time) / k for k in range(1, 9)) * np.exp(-1.5 * time) * 0.1
+
+    bass = np.concatenate([note(36 + root) for root, _ in chords])
+    rest = np.concatenate([sum(note(60 + (root + interval) % 12) for interval in intervals) for root, intervals in chords])
+    return (bass + rest).astype(np.float32), bass.astype(np.float32)
+
+
+MAJ, MIN, SEVEN, MIN7, MAJ7 = ((0, 4, 7), (0, 3, 7), (0, 4, 7, 10), (0, 3, 7, 10), (0, 4, 7, 11))
+
+
+@pytest.mark.parametrize("detune", [0, 0.3, -0.4])
+def test_chords_and_key(detune):
+    # A minor: Am, F, C, G, and then E7 back to Am.
+    played = [(9, MIN), (5, MAJ), (0, MAJ), (7, MAJ), (9, MIN), (5, MAJ), (4, SEVEN), (9, MIN)]
+    audio, bass = band(played, 2, detune)
+    key, chords = analyze.find_chords(audio, bass, RATE, list(np.arange(0, 16, 0.5)))
+    assert key == {"root": 9, "minor": True}
+    assert [(c["root"], c["kind"]) for c in chords] == [(9, "min"), (5, "maj"), (0, "maj"), (7, "maj"), (9, "min"), (5, "maj"), (4, "7"), (9, "min")]
+    assert np.abs(np.array([c["start"] for c in chords]) - np.arange(0, 16, 2)).max() < 0.3
+
+
+def test_sevenths_and_no_beats():
+    audio, _ = band([(2, MIN7), (7, SEVEN), (0, MAJ7), (0, MAJ7)], 2)
+    key, chords = analyze.find_chords(audio, None, RATE, [])
+    assert [(c["root"], c["kind"]) for c in chords] == [(2, "min7"), (7, "7"), (0, "maj7")]
+    assert key == {"root": 0, "minor": False}
+
+
+def test_no_chords_where_nothing_is_played():
+    audio, bass = band([(0, MAJ), (7, MAJ), (0, MAJ), (7, MAJ)], 2)
+    audio[4 * RATE : 6 * RATE] = 0
+    _, chords = analyze.find_chords(audio, bass, RATE, list(np.arange(0, 8, 0.5)))
+    assert [c["kind"] for c in chords] == ["maj", "maj", "none", "maj"]
+    assert analyze.find_chords(np.zeros(RATE * 10, np.float32), None, RATE, []) == (None, [])
+    assert analyze.find_chords(audio[: 2 * RATE], None, RATE, []) == (None, [])
+
+
+def test_song_that_is_nearly_all_silence():
+    song = np.zeros(RATE * 60, np.float32)
+    song[30 * RATE : 32 * RATE], _ = band([(0, MAJ)], 2)
+    _, chords = analyze.find_chords(song, None, RATE, [])
+    assert [(c["start"], c["root"], c["kind"]) for c in chords] == [(0.0, 0, "none"), (30.0, 0, "maj"), (32.0, 0, "none")]

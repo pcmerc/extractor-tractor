@@ -77,7 +77,7 @@ func TestSeparate(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if result.BPM != 120 || result.FirstBeat != 0.25 || len(result.Beats) != 6 || len(result.Stems) != 6 || result.Seconds < 2.9 {
+			if result.BPM != 120 || result.FirstBeat != 0.25 || len(result.Beats) != 6 || result.Key == nil || len(result.Chords) != 2 || len(result.Stems) != 6 || result.Seconds < 2.9 {
 				t.Errorf("unexpected result %+v", result)
 			}
 			entries, _ := os.ReadDir(req.OutDir)

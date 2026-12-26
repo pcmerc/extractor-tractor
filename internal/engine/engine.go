@@ -11,6 +11,7 @@ import (
 
 	"github.com/pcmerc/extractor-tractor/internal/catalog"
 	"github.com/pcmerc/extractor-tractor/internal/media"
+	"github.com/pcmerc/extractor-tractor/internal/music"
 )
 
 // Backend turns one audio file into stems.
@@ -56,10 +57,14 @@ type Result struct {
 	FirstBeat float64 `json:"first_beat"`
 	// Beats are the times of all beats, in order. Older engines send none.
 	Beats []float64 `json:"beats,omitempty"`
+	// Key is nil and Chords is empty when there was no harmony to be found, or
+	// the engine is an older one. Both are estimates.
+	Key    *music.Key    `json:"key,omitempty"`
+	Chords []music.Chord `json:"chords,omitempty"`
 }
 
 // maxResult limits how much is read from another process or machine for one
-// result, in bytes. The beats of a song of an hour take about 100 KB.
+// result, in bytes. The beats and chords of an hour take about 200 KB.
 const maxResult = 1 << 20
 
 // Stem describes one separated instrument.
@@ -92,6 +97,16 @@ func (r Result) validate(model catalog.Model) error {
 			return errors.New("beats out of order")
 		}
 		last = beat
+	}
+	if r.Key != nil && !r.Key.Valid() {
+		return errors.New("unknown key")
+	}
+	last = -1
+	for _, chord := range r.Chords {
+		if !chord.Valid() || !finite(chord.Start, 0, 86400) || chord.Start <= last {
+			return errors.New("unexpected chord in result")
+		}
+		last = chord.Start
 	}
 	return nil
 }

@@ -7,6 +7,7 @@ everything else, so that you can mute your own part and play along.
   for each track, 50 to 150% speed without changing pitch, key changes, named
   sections to loop, a speed trainer, a metronome that follows the band, and
   export of your own backing track.
+- **Key and chords**, found in the recording and shown while the song plays.
 - **Sharing**: a private link that lets your bandmates open a song in the player
   and download its tracks.
 - **Command line** for your own files.
@@ -153,9 +154,23 @@ Then open <http://localhost:8080>.
   your own songs are stored with the song on the server. For songs that someone
   shared with you, they stay in your browser until you sign out.
 
-Songs that were separated by version 0.2 or older have no beats. The metronome
-then clicks evenly at their tempo, which can drift from the band; upload such a
-song again to change that.
+Songs that were separated by version 0.2 or older have no beats and chords. The
+metronome then clicks evenly at their tempo, which can drift from the band;
+upload such a song again to change that.
+
+### Key and chords
+
+The chords pass by above the tracks, with a line at every beat, and follow the
+key change. Click one to go there. On the command line, `separate` writes them
+to `chords.txt`, next to the tracks, and keeps one that is there already unless
+you use `-force`.
+
+They are estimates, so check them by ear. Only major, minor and seventh chords
+are told apart, and anything else gets the nearest of those names. With 180
+recordings of a single guitar whose chords are known, the root and major or
+minor were right 77% of the time, and the key in 131 of them. The same
+recordings helped to tune the program, so expect a bit less. Songs with nothing
+but drums or voices get no chords.
 
 ### On the internet
 
@@ -215,8 +230,8 @@ address for complaints.
 ## Practice coach
 
 Off by default. It answers questions about practising the song on the page. It
-receives the questions, the song's title, length, tempo and tracks, and the
-player's settings, never the recording. The page tells users where the answers
+receives the questions, the song's title, length, tempo, key, chords and tracks,
+and the player's settings, never the recording. The page tells users where the answers
 come from.
 
 With Claude:
@@ -261,6 +276,7 @@ python -m pytest worker
 | `internal/media`, `internal/sandbox` | ffmpeg, and the cage it runs in |
 | `internal/catalog` | the models, pinned by hash |
 | `internal/coach` | practice coach |
+| `internal/music` | names of keys and chords |
 | `worker` | the Python part that runs the model |
 
 [SECURITY.md](SECURITY.md) describes what is protected and how.

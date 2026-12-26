@@ -70,6 +70,7 @@ def test_writes_every_stem_at_full_length(job):
     code, messages, errors = run(job)
     assert code == 0, errors
     assert messages[-1]["type"] == "result"
+    assert {"bpm", "beats", "key", "chords"} <= messages[-1].keys()
     assert {stem["name"] for stem in messages[-1]["stems"]} == set(SOURCES)
     size = Path(job["mix"]).stat().st_size
     for name in SOURCES:

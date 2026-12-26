@@ -1,9 +1,11 @@
 // The practice page of one song.
 import { Player } from "./audio.js";
+import { chordStrip } from "./chords.js";
 import { coachPanel } from "./coach.js";
 import { api, askDialog, h, notify } from "./dom.js";
 import { beatGrid, clamp, clock, peaks, tapTempo, wav } from "./math.js";
 import { Memory } from "./memory.js";
+import { keyName, up } from "./music.js";
 import { shareDialog } from "./share.js";
 
 const FAINT = -35; // quieter than this against the mix: probably not in the song
@@ -80,13 +82,15 @@ export async function songPage(base, session, { own }) {
   }
 
   const go = (position) => player.seek(position).then(draw);
+  // Songs from an older engine have no chords.
+  const chords = job.key && job.chords ? chordStrip(job, (time) => go(time)) : null;
 
   // --- Speed and key
 
   const speedValue = h("output", {});
   const speed = h("input", { type: "range", min: 50, max: 150, step: 5, value: state.rate * 100, "aria-label": "Speed",
     oninput: () => setPitch({ rate: Number(speed.value) / 100 }) });
-  const keyValue = h("output", {});
+  const keyValue = h("output", job.key ? { class: "key", title: "Estimated from the recording" } : {});
   function drawSpeed() {
     speed.value = state.rate * 100;
     speedValue.textContent = percent(state.rate);
@@ -95,7 +99,10 @@ export async function songPage(base, session, { own }) {
     Object.assign(state, change);
     state.semitones = clamp(state.semitones, -12, 12);
     drawSpeed();
-    keyValue.textContent = state.semitones === 0 ? "Original" : `${state.semitones > 0 ? "+" : "−"}${Math.abs(state.semitones)}`;
+    const steps = state.semitones && `${state.semitones > 0 ? "+" : "−"}${Math.abs(state.semitones)}`;
+    if (job.key) keyValue.textContent = keyName(up(job.key, state.semitones)) + (steps ? ` (${steps})` : "");
+    else keyValue.textContent = steps || "Original";
+    chords?.transpose(state.semitones);
     save();
     player.applyPitch();
   }
@@ -112,6 +119,7 @@ export async function songPage(base, session, { own }) {
     state.bpm = bpm >= 30 && bpm <= 300 ? bpm : state.bpm;
     tempo.value = state.bpm ? String(Math.round(state.bpm * 10) / 10) : "";
     state.grid = beatGrid({ beats: job.beats, bpm: job.bpm, firstBeat: job.first_beat, wanted: state.bpm, tapped: state.tapped, duration: job.seconds });
+    chords?.beats(state.grid);
     save();
     player.applyClick();
   }
@@ -165,6 +173,7 @@ export async function songPage(base, session, { own }) {
       region.style.setProperty("--from", loop.start / job.seconds);
       region.style.setProperty("--to", loop.end / job.seconds);
     }
+    chords?.loop(state.loopOn ? loop : null);
     if (!state.loopOn) state.trainer.on = false;
     drawSpeed();
     drawTrainer();
@@ -427,6 +436,7 @@ export async function songPage(base, session, { own }) {
     if (document.activeElement !== seek || player.playing) seek.value = String(position);
     seek.setAttribute("aria-valuetext", clock(position));
     playhead.style.setProperty("--at", position / job.seconds);
+    chords?.draw(position);
     if (player.playing) frame = requestAnimationFrame(draw);
   }
 
@@ -485,6 +495,7 @@ export async function songPage(base, session, { own }) {
       own ? session.sharing !== "off" && shareButton : h("span", { class: "shared-note" }, "Shared with you")),
     h("section", { class: "deck", "aria-label": "Player" },
       h("div", { class: "transport" }, playButton, h("div", { class: "where" }, time, seek)),
+      chords && h("div", { class: "control" }, h("span", { class: "label" }, "Chords, estimated from the recording. Check them by ear."), chords.element),
       h("div", { class: "settings" },
         control("Speed", speed, speedValue),
         control("Key", h("button", { "aria-label": "Key down", onclick: () => setPitch({ semitones: state.semitones - 1 }) }, "−"), keyValue,
@@ -503,7 +514,7 @@ export async function songPage(base, session, { own }) {
       h("div", {}, h("a", { class: "button", href: `${base}/archive`, download: "" }, "Download all tracks"),
         h("details", {}, h("summary", {}, "Single tracks"), h("ul", {}, ...state.tracks.map((track) => h("li", {}, names[track.name] ?? track.name, " ",
           h("a", { href: `${base}/stems/${track.name}.flac?download`, download: "" }, "FLAC"), " ", h("a", { href: `${base}/stems/${track.name}.mp3?download`, download: "" }, "MP3"))))))),
-    own && session.coach && coachPanel(`${base}/coach`, session.coach, () => ({
+    own && session.coach && coachPanel(`${base}/coach`, session.coach, Boolean(chords), () => ({
       speed: state.rate, semitones: state.semitones, position: player.position,
       loop_start: state.loopOn ? state.loop.start : 0, loop_end: state.loopOn ? state.loop.end : 0,
       muted: state.tracks.filter((track) => track.mute).map((track) => track.name),

@@ -3,7 +3,7 @@ import { api, h } from "./dom.js";
 
 const ideas = ["How should I start learning my part?", "Plan 20 minutes of practice", "I keep rushing. What can I do?"];
 
-export function coachPanel(path, host, practice) {
+export function coachPanel(path, host, chords, practice) {
   const messages = [];
   const log = h("div", { class: "log", role: "log", "aria-live": "polite" });
   const input = h("textarea", { rows: 2, maxlength: "2000", placeholder: "Ask about practising this song", "aria-label": "Your question",
@@ -14,7 +14,7 @@ export function coachPanel(path, host, practice) {
       }
     } });
   const send = h("button", { class: "main" }, "Ask");
-  const starters = h("div", { class: "ideas" }, ...ideas.map((idea) => h("button", { type: "button", onclick: () => ask(idea) }, idea)));
+  const starters = h("div", { class: "ideas" }, ...[...ideas, ...(chords ? ["What can I play over these chords?"] : [])].map((idea) => h("button", { type: "button", onclick: () => ask(idea) }, idea)));
 
   async function ask(text) {
     text = text.trim();

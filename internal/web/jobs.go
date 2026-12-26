@@ -21,6 +21,7 @@ import (
 	"github.com/pcmerc/extractor-tractor/internal/engine"
 	"github.com/pcmerc/extractor-tractor/internal/httpx"
 	"github.com/pcmerc/extractor-tractor/internal/media"
+	"github.com/pcmerc/extractor-tractor/internal/music"
 	"github.com/pcmerc/extractor-tractor/internal/store"
 )
 
@@ -48,9 +49,11 @@ type jobView struct {
 	FirstBeat float64       `json:"first_beat"`
 	Stems     []engine.Stem `json:"stems"`
 	Shared    bool          `json:"shared"`
+	Key       *music.Key    `json:"key,omitempty"`
 
 	// Only when one song is asked for, because they are long.
-	Beats []float64 `json:"beats,omitempty"`
+	Beats  []float64     `json:"beats,omitempty"`
+	Chords []music.Chord `json:"chords,omitempty"`
 	// Only for the owner.
 	Practice *practice `json:"practice,omitempty"`
 }
@@ -59,7 +62,7 @@ func (s *Server) view(r *http.Request, job store.Job) (jobView, error) {
 	view := jobView{
 		ID: job.ID, Title: job.Title, Model: job.Model, State: job.State, Created: job.CreatedAt, Expires: job.ExpiresAt,
 		Seconds: job.Result.Seconds, BPM: job.Result.BPM, FirstBeat: job.Result.FirstBeat, Stems: job.Result.Stems,
-		Shared: job.Shared && s.config.Sharing != SharingOff,
+		Shared: job.Shared && s.config.Sharing != SharingOff, Key: job.Result.Key,
 	}
 	switch job.State {
 	case store.Failed:
@@ -177,7 +180,7 @@ func (s *Server) getJob(source jobSource, own bool) http.HandlerFunc {
 			internal(w, r, err)
 			return
 		}
-		view.Beats = job.Result.Beats
+		view.Beats, view.Chords = job.Result.Beats, job.Result.Chords
 		// Behind a link, nobody learns how the owner practises.
 		if own && job.State == store.Done {
 			if view.Practice, err = s.practice(r, job); err != nil {
@@ -460,7 +463,7 @@ func (s *Server) postCoach(w http.ResponseWriter, r *http.Request, user store.Us
 		badRequest(w, "That request could not be read.")
 		return
 	}
-	song := coach.Song{Title: job.Title, Seconds: job.Result.Seconds, BPM: job.Result.BPM}
+	song := coach.Song{Title: job.Title, Seconds: job.Result.Seconds, BPM: job.Result.BPM, Key: job.Result.Key, Chords: job.Result.Chords}
 	for _, stem := range job.Result.Stems {
 		song.Stems = append(song.Stems, coach.Stem{Name: stem.Name, LevelDB: stem.LevelDB})
 	}

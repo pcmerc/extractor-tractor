@@ -17,6 +17,7 @@ import (
 
 	"github.com/pcmerc/extractor-tractor/internal/catalog"
 	"github.com/pcmerc/extractor-tractor/internal/media"
+	"github.com/pcmerc/extractor-tractor/internal/music"
 	"github.com/pcmerc/extractor-tractor/internal/sandbox"
 	"github.com/pcmerc/extractor-tractor/worker"
 )
@@ -341,15 +342,17 @@ func (l *Local) runModel(ctx context.Context, model catalog.Model, device, mix, 
 	scanner.Buffer(nil, maxResult)
 	for scanner.Scan() {
 		var message struct {
-			Type      string    `json:"type"`
-			Stage     string    `json:"stage"`
-			Fraction  float64   `json:"fraction"`
-			Code      string    `json:"code"`
-			Stems     []Stem    `json:"stems"`
-			BPM       *float64  `json:"bpm"`
-			FirstBeat *float64  `json:"first_beat"`
-			Beats     []float64 `json:"beats"`
-			GPU       bool      `json:"gpu"`
+			Type      string        `json:"type"`
+			Stage     string        `json:"stage"`
+			Fraction  float64       `json:"fraction"`
+			Code      string        `json:"code"`
+			Stems     []Stem        `json:"stems"`
+			BPM       *float64      `json:"bpm"`
+			FirstBeat *float64      `json:"first_beat"`
+			Beats     []float64     `json:"beats"`
+			Key       *music.Key    `json:"key"`
+			Chords    []music.Chord `json:"chords"`
+			GPU       bool          `json:"gpu"`
 		}
 		if json.Unmarshal(scanner.Bytes(), &message) != nil {
 			continue // a library printed something of its own
@@ -369,7 +372,7 @@ func (l *Local) runModel(ctx context.Context, model catalog.Model, device, mix, 
 				code = CodeNotReady
 			}
 		case "result":
-			result = &Result{Stems: message.Stems}
+			result = &Result{Stems: message.Stems, Key: message.Key, Chords: message.Chords}
 			if message.BPM != nil && message.FirstBeat != nil {
 				result.BPM, result.FirstBeat, result.Beats = *message.BPM, *message.FirstBeat, message.Beats
 			}
