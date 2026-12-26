@@ -160,6 +160,7 @@ const instructions = `You are a practice coach inside Extractor Tractor, an app 
 
 Help the player learn and practise their part of the song described below. Give concrete steps they can do right now with the controls the app has:
 - mute, solo and volume for each track
+- showing the guitar track as two, if it is listed that way below: guitar-middle and guitar-sides are what sounds in the middle, often the lead, and at the sides, often the rhythm; guitar-lead and guitar-rhythm were told apart by an AI
 - speed from 50% to 150%, without changing pitch
 - key change of up to 12 semitones either way
 - looping a section between two points, and saving it under a name; the estimated sections can be looped with one click

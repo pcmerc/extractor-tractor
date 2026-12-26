@@ -12,6 +12,7 @@ import (
 	"github.com/pcmerc/extractor-tractor/internal/auth"
 	"github.com/pcmerc/extractor-tractor/internal/catalog"
 	"github.com/pcmerc/extractor-tractor/internal/httpx"
+	"github.com/pcmerc/extractor-tractor/internal/musicai"
 	"github.com/pcmerc/extractor-tractor/internal/store"
 )
 
@@ -79,7 +80,8 @@ type sessionInfo struct {
 	Registration string          `json:"registration"`
 	Sharing      string          `json:"sharing"`
 	Models       []catalog.Model `json:"models"`
-	Coach        string          `json:"coach"` // who answers; empty when off
+	Coach        string          `json:"coach"`    // who answers; empty when off
+	MusicAI      float64         `json:"music_ai"` // its price per minute in dollars; zero when off
 	Limits       struct {
 		UploadMB int `json:"upload_mb"`
 		Minutes  int `json:"minutes"`
@@ -96,6 +98,9 @@ func (s *Server) sessionInfo(user string) sessionInfo {
 	info := sessionInfo{User: user, Registration: s.config.Registration, Sharing: s.config.Sharing, Models: catalog.Models}
 	if s.config.Coach != nil && user != "" {
 		info.Coach = s.config.Coach.Where
+	}
+	if s.config.MusicAI != nil && user != "" {
+		info.MusicAI = musicai.PerMinute
 	}
 	info.Limits.UploadMB = int(s.config.MaxUpload >> 20)
 	info.Limits.Minutes = int(s.config.MaxDuration.Minutes())
@@ -210,6 +215,7 @@ func (s *Server) startSession(w http.ResponseWriter, r *http.Request, user store
 		return
 	}
 	s.setCookie(w, secret, store.SessionMax)
+	s.dropKey(w)
 	httpx.JSON(w, http.StatusOK, s.sessionInfo(user.Username))
 }
 
@@ -271,6 +277,7 @@ func (s *Server) postLogout(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.setCookie(w, "", -time.Second)
+	s.dropKey(w)
 	// Also drop recordings from the browser's cache.
 	w.Header().Set("Clear-Site-Data", `"cache", "storage"`)
 	w.WriteHeader(http.StatusNoContent)
@@ -347,6 +354,7 @@ func (s *Server) postDeleteAccount(w http.ResponseWriter, r *http.Request, user 
 	}
 	slog.Info("account deleted", "user", user.Username)
 	s.setCookie(w, "", -time.Second)
+	s.dropKey(w)
 	w.Header().Set("Clear-Site-Data", `"cache", "storage"`)
 	w.WriteHeader(http.StatusNoContent)
 }

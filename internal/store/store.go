@@ -100,6 +100,17 @@ CREATE TABLE IF NOT EXISTS corrections (
 	harmony TEXT NOT NULL
 ) STRICT, WITHOUT ROWID;
 
+-- Splitting the guitar track of a song into lead and rhythm at an outside service.
+-- The ID of the job there lets an interrupted one go on without being paid for
+-- twice. The user's key for the service is never stored. It goes away with the
+-- song.
+CREATE TABLE IF NOT EXISTS leads (
+	job_id TEXT PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE,
+	state  TEXT NOT NULL CHECK (state IN ('running', 'done', 'failed')),
+	error  TEXT NOT NULL DEFAULT '',
+	remote TEXT NOT NULL DEFAULT ''
+) STRICT, WITHOUT ROWID;
+
 -- Songs in the order in which their owner wants to play them. A song leaves its
 -- setlists when it is deleted.
 CREATE TABLE IF NOT EXISTS setlists (

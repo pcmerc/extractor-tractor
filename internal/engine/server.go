@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -22,7 +23,7 @@ import (
 
 // Server offers a Backend to remote clients over HTTP.
 //
-//	POST   /v1/jobs?model=ID&formats=flac,mp3   the audio file as the body
+//	POST   /v1/jobs?model=ID&formats=flac,mp3   the audio file as the body; "plain" only converts it
 //	GET    /v1/jobs/{id}                        state, progress and result
 //	GET    /v1/jobs/{id}/files/{stem}.{ext}     one finished file
 //	DELETE /v1/jobs/{id}                        cancel, or clean up when done
@@ -143,7 +144,7 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
-	model, ok := catalog.Find(query.Get("model"))
+	model, ok := findModel(query.Get("model"))
 	if !ok {
 		httpx.Error(w, http.StatusBadRequest, "bad_request", "Unknown model.")
 		return
@@ -273,7 +274,7 @@ func (s *Server) file(w http.ResponseWriter, r *http.Request) {
 	stem, ext, _ := strings.Cut(r.PathValue("file"), ".")
 	// The path is built from our own lists, never from the request.
 	for _, format := range job.formats {
-		if status.State == "done" && format.Ext == ext && job.model.HasStem(stem) {
+		if status.State == "done" && format.Ext == ext && slices.Contains(status.Result.tracks(job.model), stem) {
 			file, err := os.Open(filepath.Join(job.dir, "stems", stem+"."+format.Ext))
 			if err != nil {
 				break

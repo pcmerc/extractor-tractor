@@ -6,7 +6,7 @@ import "embed"
 
 // Scripts holds the Python code. separate.py is the one to run.
 //
-//go:embed separate.py analyze.py sections.py
+//go:embed separate.py analyze.py guitars.py sections.py
 var Scripts embed.FS
 
 // Hash-pinned dependency lists for the Python environment. They differ in what

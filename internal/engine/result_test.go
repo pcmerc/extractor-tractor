@@ -53,3 +53,35 @@ func TestValidate(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateParts(t *testing.T) {
+	six, _ := catalog.Find("6stem")
+	four, _ := catalog.Find("4stem")
+	good := []Stem{{GuitarMiddle, -9}, {GuitarSides, -12}}
+	for name, c := range map[string]struct {
+		model   catalog.Model
+		parts   []Stem
+		unsplit string
+		ok      bool
+	}{
+		"both":                 {six, good, "", true},
+		"none":                 {six, nil, UnsplitNarrow, true},
+		"from an old engine":   {six, nil, "", true},
+		"one":                  {six, good[:1], "", false},
+		"twice the same":       {six, []Stem{good[0], good[0]}, "", false},
+		"name that escapes":    {six, []Stem{good[0], {"../../evil", 0}}, "", false},
+		"name of another stem": {six, []Stem{good[0], {"vocals", 0}}, "", false},
+		"level":                {six, []Stem{good[0], {GuitarSides, math.NaN()}}, "", false},
+		"without a guitar":     {four, good, "", false},
+		"both and a reason":    {six, good, UnsplitNarrow, false},
+		"unknown reason":       {six, nil, "<script>", false},
+	} {
+		r := Result{Seconds: 10, Parts: c.parts, Unsplit: c.unsplit}
+		for _, stem := range c.model.Stems {
+			r.Stems = append(r.Stems, Stem{Name: stem})
+		}
+		if err := r.validate(c.model); (err == nil) != c.ok {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}

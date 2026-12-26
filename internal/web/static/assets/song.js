@@ -10,12 +10,14 @@ import { Memory, rememberInstrument, usualInstrument } from "./memory.js";
 import { capos, easiestCapo, isInstrument, keyName, nameSections, up, written } from "./music.js";
 import { editSong } from "./setlists.js";
 import { shareDialog } from "./share.js";
+import { isOff, leadDialog, offered, splitNote, splitOf, splits, stageText } from "./split.js";
 import { takePanel } from "./take-panel.js";
 
 const FAINT = -35; // quieter than this against the mix: probably not in the song
 const BINS = 700;
 
-const names = { vocals: "Vocals", drums: "Drums", bass: "Bass", guitar: "Guitar", piano: "Piano", other: "Everything else", you: "You" };
+const names = { vocals: "Vocals", drums: "Drums", bass: "Bass", guitar: "Guitar", piano: "Piano", other: "Everything else", you: "You",
+  "guitar-middle": "Guitar, middle", "guitar-sides": "Guitar, sides", "guitar-lead": "Lead guitar", "guitar-rhythm": "Rhythm guitar" };
 
 const percent = (rate) => `${Math.round(rate * 100)}%`;
 const number = (value, low, high, fallback) => (Number.isFinite(value) ? clamp(value, low, high) : fallback);
@@ -27,10 +29,17 @@ export async function songPage(base, session, { own, setlist, bar }) {
   if (job.state !== "done") throw new Error("It's still being separated. Try again when it's done.");
   const memory = new Memory(job, base, own);
   const saved = memory.player;
+  const guitar = job.stems.find((stem) => stem.name === "guitar");
+  const hasGuitar = guitar && job.unsplit !== "absent" && guitar.level_db >= FAINT;
+  // Its parts have a place on the page even before there are any.
+  const parts = hasGuitar ? Object.values(splits).flat().map((name) => ({ name, level_db: 0 })) : [];
+  const exists = ({ name }) => job.stems.some((one) => one.name === name) || Boolean(job.parts?.some((one) => one.name === name));
+  const split = offered(job.parts ?? []).includes(saved.split) ? saved.split : "";
   const state = {
-    tracks: job.stems.map((stem) => {
+    split,
+    tracks: [...job.stems, ...parts].map((stem) => {
       const old = saved.tracks?.find((track) => track.name === stem.name);
-      return { name: stem.name, faint: stem.level_db < FAINT, mute: old?.mute === true, solo: old?.solo === true, volume: number(old?.volume, 0, 1, 1) };
+      return { name: stem.name, off: isOff(stem.name, split), faint: stem.level_db < FAINT, mute: old?.mute === true, solo: old?.solo === true, volume: number(old?.volume, 0, 1, 1) };
     }),
     rate: number(saved.rate, 0.5, 1.5, 1),
     semitones: Math.round(number(saved.semitones, -12, 12, 0)),
@@ -53,7 +62,8 @@ export async function songPage(base, session, { own, setlist, bar }) {
   };
   // Show tracks in the model's order, which puts the usual lead parts first.
   const order = session.models.find((model) => model.id === job.model)?.stems ?? [];
-  state.tracks.sort((a, b) => order.indexOf(a.name) - order.indexOf(b.name));
+  const place = ({ name }) => order.indexOf(splitOf(name) === null ? name : "guitar");
+  state.tracks.sort((a, b) => place(a) - place(b));
   // Recordings of the player get a track of their own, which only this page knows.
   const stems = [...state.tracks];
   const you = { name: "you", faint: false, mute: false, solo: false, volume: 1 };
@@ -66,8 +76,8 @@ export async function songPage(base, session, { own, setlist, bar }) {
     if (!ready) return;
     const { rate, semitones, loop, loopOn, beats, bpm, tapped, metronome, click, trainer: { from, to, step, every }, instrument } = state;
     memory.savePlayer({
-      tracks: stems.map(({ name, mute, solo, volume }) => ({ name, mute, solo, volume })),
-      rate, semitones, loop, loopOn, beats, bpm, tapped, metronome, click, trainer: { from, to, step, every }, instrument,
+      tracks: stems.filter(exists).map(({ name, mute, solo, volume }) => ({ name, mute, solo, volume })),
+      split: state.split, rate, semitones, loop, loopOn, beats, bpm, tapped, metronome, click, trainer: { from, to, step, every }, instrument,
     });
   }
 
@@ -364,12 +374,12 @@ export async function songPage(base, session, { own, setlist, bar }) {
   const lanes = state.tracks.map((track, index) => {
     const canvas = h("canvas", { "aria-hidden": "true" });
     const label = names[track.name] ?? track.name;
-    const mute = h("button", { class: "mute", "aria-label": `Mute ${label}`, title: `Mute (${index + 1})`, onclick: () => flip(index, "mute") }, "M");
-    const solo = h("button", { class: "solo", "aria-label": `Solo ${label}`, title: `Solo (Shift+${index + 1})`, onclick: () => flip(index, "solo") }, "S");
+    const mute = h("button", { class: "mute", "aria-label": `Mute ${label}`, onclick: () => flip(index, "mute") }, "M");
+    const solo = h("button", { class: "solo", "aria-label": `Solo ${label}`, onclick: () => flip(index, "solo") }, "S");
     const volume = h("input", { type: "range", min: 0, max: 100, value: track.volume * 100, "aria-label": `${label} volume`,
       oninput: () => ((track.volume = Number(volume.value) / 100), save(), player.applyVolumes()) });
     const message = h("span", { class: "wave-note" }, track.faint ? "Not much of this in the song" : "Loading");
-    const element = h("div", { class: "lane", "data-stem": track.name },
+    const element = h("div", { class: "lane", "data-stem": track.name, hidden: Boolean(track.off) },
       h("div", { class: "controls" }, h("span", { class: "name" }, label), h("div", { class: "buttons" }, mute, solo), volume),
       h("div", { class: "wave" }, canvas, message));
     return { element, canvas, mute, solo, message, data: null };
@@ -382,8 +392,15 @@ export async function songPage(base, session, { own, setlist, bar }) {
     drawLanes();
   }
 
+  const onPage = () => lanes.filter((lane) => !lane.element.hidden);
+  const digits = h("kbd", {});
   function drawLanes() {
-    const anySolo = state.tracks.some((track) => track.solo);
+    const anySolo = state.tracks.some((track) => track.solo && !track.off);
+    onPage().forEach((lane, i) => {
+      lane.mute.title = `Mute (${i + 1})`;
+      lane.solo.title = `Solo (Shift+${i + 1})`;
+    });
+    digits.textContent = `1–${onPage().length}`;
     lanes.forEach((lane, i) => {
       const track = state.tracks[i];
       lane.mute.setAttribute("aria-pressed", String(track.mute));
@@ -477,7 +494,7 @@ export async function songPage(base, session, { own, setlist, bar }) {
   const exportButton = h("button", { onclick: exportMix }, "Save this mix");
   const exportLoop = h("input", { type: "checkbox" });
   async function exportMix() {
-    if (state.tracks.every((track, i) => track.mute || !(track === you ? player.take : player.buffers[i]))) return notify("Every track is muted, so there is nothing to save.", true);
+    if (state.tracks.every((track, i) => track.off || track.mute || !(track === you ? player.take : player.buffers[i]))) return notify("Every track is muted, so there is nothing to save.", true);
     exportButton.disabled = true;
     exportButton.textContent = "Mixing…";
     try {
@@ -502,7 +519,7 @@ export async function songPage(base, session, { own, setlist, bar }) {
     const onSlider = event.target.matches("input[type=range]");
     if (event.key === " " && !event.target.closest("button, a, summary, input[type=checkbox]")) toggle();
     else if (event.key.toLowerCase() === "r") takes.toggle();
-    else if (digit && lanes[digit - 1] && !lanes[digit - 1].element.hidden) flip(digit - 1, event.shiftKey ? "solo" : "mute");
+    else if (digit && onPage()[digit - 1]) flip(lanes.indexOf(onPage()[digit - 1]), event.shiftKey ? "solo" : "mute");
     else if (takes.busy) return;
     else if (event.key === "ArrowLeft" && !onSlider) go(player.position - 5);
     else if (event.key === "ArrowRight" && !onSlider) go(player.position + 5);
@@ -547,22 +564,26 @@ export async function songPage(base, session, { own, setlist, bar }) {
   const scheme = matchMedia("(prefers-color-scheme: dark)");
   const recolor = () => lanes.forEach(drawWave);
 
+  // Resolves to whether it worked.
+  async function loadOne(i) {
+    try {
+      const buffer = await player.load(i, `${base}/stems/${state.tracks[i].name}.mp3`, cancel.signal);
+      lanes[i].data = peaks(buffer.getChannelData(0), BINS);
+      lanes[i].message.remove();
+      loudest = Math.max(loudest, ...lanes[i].data);
+      lanes.forEach(drawWave);
+      return true;
+    } catch (error) {
+      if (cancel.signal.aborted) return false;
+      console.error(error);
+      lanes[i].message.replaceChildren("Couldn't load ", h("button", { class: "link", onclick: () => loadOne(i) }, "Try again"));
+      return false;
+    }
+  }
+
   // Two at a time: decoding everything at once needs a lot of memory.
   async function loadAll() {
-    const queue = stems.map((track, i) => i).filter((i) => !stems[i].faint);
-    const loadOne = async (i) => {
-      try {
-        const buffer = await player.load(i, `${base}/stems/${state.tracks[i].name}.mp3`, cancel.signal);
-        lanes[i].data = peaks(buffer.getChannelData(0), BINS);
-        lanes[i].message.remove();
-        loudest = Math.max(loudest, ...lanes[i].data);
-        lanes.forEach(drawWave);
-      } catch (error) {
-        if (cancel.signal.aborted) return;
-        console.error(error);
-        lanes[i].message.replaceChildren("Couldn't load ", h("button", { class: "link", onclick: () => loadOne(i) }, "Try again"));
-      }
-    };
+    const queue = stems.map((track, i) => i).filter((i) => !stems[i].faint && !stems[i].off);
     state.tracks.forEach((track, i) => {
       if (track.faint) lanes[i].message.append(" ", h("button", { class: "link", onclick: (event) => (event.target.remove(), loadOne(i)) }, "Load anyway"));
     });
@@ -572,6 +593,74 @@ export async function songPage(base, session, { own, setlist, bar }) {
     }));
     playButton.disabled = false;
     if (!cancel.signal.aborted) takes.ready();
+  }
+
+  // --- The guitar track as a whole or in parts
+
+  const splitNames = { "": "Whole", sides: "Middle and sides", lead: "Lead and rhythm" };
+  const splitSelect = h("select", { "aria-label": "Show the guitar track", onchange: () => setSplit(splitSelect.value) });
+  const splitText = h("span", { class: "loop-text split-text", role: "status" });
+  const leadButton = h("button", { onclick: askLead });
+  const service = own && session.music_ai > 0;
+  const files = h("ul", {});
+  let loadingSplit = false;
+  function drawSplit() {
+    const choices = offered(job.parts ?? []);
+    splitSelect.replaceChildren(...choices.map((value) => h("option", { value, selected: value === state.split }, splitNames[value])));
+    splitSelect.hidden = choices.length < 2;
+    splitSelect.disabled = loadingSplit;
+    const running = job.lead?.state === "running";
+    leadButton.hidden = !service || choices.includes("lead");
+    leadButton.disabled = running;
+    leadButton.textContent = "Lead and rhythm…";
+    splitText.textContent = loadingSplit ? "Loading…" : running ? stageText(job.lead) : job.lead?.error ?? splitNote(job, state.split, service);
+    files.replaceChildren(...stems.filter(exists).map((track) => h("li", {}, names[track.name] ?? track.name, " ",
+      h("a", { href: `${base}/stems/${track.name}.flac?download`, download: "" }, "FLAC"), " ", h("a", { href: `${base}/stems/${track.name}.mp3?download`, download: "" }, "MP3"))));
+  }
+  // What is shown keeps playing until the other tracks are there.
+  async function setSplit(split) {
+    loadingSplit = true;
+    drawSplit();
+    const wanted = lanes.map((lane, i) => i).filter((i) => splitOf(state.tracks[i].name) === split);
+    const loaded = await Promise.all(wanted.map(loadOne));
+    loadingSplit = false;
+    if (cancel.signal.aborted) return;
+    if (loaded.every(Boolean) && !takes.busy) {
+      state.split = split;
+      state.tracks.forEach((track, i) => {
+        track.off = isOff(track.name, split);
+        if (track !== you) lanes[i].element.hidden = track.off;
+        if (track.off) player.buffers[i] = null; // a minute of it takes 20 MB
+      });
+      save();
+      drawLanes();
+      lanes.forEach(drawWave);
+      player.restart();
+    } else if (!takes.busy) notify("The guitar tracks couldn't be loaded. Try again.", true);
+    drawSplit();
+  }
+  async function askLead() {
+    const started = await leadDialog(job, session.music_ai);
+    if (!started || cancel.signal.aborted) return;
+    job.lead = started;
+    drawSplit();
+    watchLead();
+  }
+  // Follows what the server does, which takes some minutes.
+  async function watchLead() {
+    while (job.lead?.state === "running") {
+      await new Promise((resolve) => setTimeout(resolve, 3000));
+      if (cancel.signal.aborted) return;
+      const latest = await api("GET", base, undefined, { signal: cancel.signal }).catch(() => null);
+      if (cancel.signal.aborted) return;
+      if (!latest) continue;
+      job.lead = latest.lead;
+      job.parts = latest.parts;
+      drawSplit();
+    }
+    if (job.lead?.state !== "done") return;
+    if (player.playing || takes.busy) notify("Lead and rhythm guitar are ready. Choose them under Guitar.");
+    else await setSplit("lead");
   }
 
   document.addEventListener("keydown", onKey);
@@ -584,6 +673,8 @@ export async function songPage(base, session, { own, setlist, bar }) {
   setMetronome(state.metronome);
   setLoop(state.loop, state.loopOn);
   drawLanes();
+  drawSplit();
+  watchLead();
   ready = true;
   draw();
   loadAll();
@@ -612,6 +703,7 @@ export async function songPage(base, session, { own, setlist, bar }) {
     control("Speed", speed, speedValue),
     control("Key", h("button", { "aria-label": "Key down", onclick: () => setPitch({ semitones: state.semitones - 1 }) }, "−"), keyValue,
       h("button", { "aria-label": "Key up", onclick: () => setPitch({ semitones: state.semitones + 1 }) }, "+")),
+    hasGuitar && (own || offered(job.parts ?? []).length > 1) && control("Guitar", splitSelect, leadButton, splitText),
     chords && control("Show the chords for", instrument),
     control("Count-in", count),
     control("Metronome", metronome, clickVolume),
@@ -637,15 +729,14 @@ export async function songPage(base, session, { own, setlist, bar }) {
     h("section", { class: "take" },
       saving,
       h("div", {}, h("a", { class: "button", href: `${base}/archive`, download: "" }, "Download all tracks"),
-        h("details", {}, h("summary", {}, "Single tracks"), h("ul", {}, ...stems.map((track) => h("li", {}, names[track.name] ?? track.name, " ",
-          h("a", { href: `${base}/stems/${track.name}.flac?download`, download: "" }, "FLAC"), " ", h("a", { href: `${base}/stems/${track.name}.mp3?download`, download: "" }, "MP3"))))))),
+        h("details", {}, h("summary", {}, "Single tracks"), files))),
     own && session.coach && coachPanel(`${base}/coach`, session.coach, Boolean(chords), () => ({
       speed: state.rate, semitones: state.semitones, position: player.position,
       loop_start: state.loopOn ? state.loop.start : 0, loop_end: state.loopOn ? state.loop.end : 0,
-      muted: stems.filter((track) => track.mute).map((track) => track.name), instrument: state.instrument,
+      muted: stems.filter((track) => track.mute && !track.off).map((track) => track.name), instrument: state.instrument,
     })),
     h("p", { class: "fine keys" }, h("kbd", {}, "Space"), " play  ", h("kbd", {}, "←"), " ", h("kbd", {}, "→"), " 5 seconds  ", h("kbd", {}, "["), " ", h("kbd", {}, "]"), " loop start and end  ",
-      h("kbd", {}, "L"), " loop  ", h("kbd", {}, "T"), " tap the tempo  ", h("kbd", {}, "M"), " metronome  ", h("kbd", {}, "R"), " record  ", h("kbd", {}, `1–${stems.length}`), " mute  ", h("kbd", {}, "Shift"), " solo"),
+      h("kbd", {}, "L"), " loop  ", h("kbd", {}, "T"), " tap the tempo  ", h("kbd", {}, "M"), " metronome  ", h("kbd", {}, "R"), " record  ", digits, " mute  ", h("kbd", {}, "Shift"), " solo"),
   ].filter(Boolean);
 
   function close() {

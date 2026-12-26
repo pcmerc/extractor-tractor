@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -52,6 +53,12 @@ type jobView struct {
 	Shared    bool          `json:"shared"`
 	Key       *music.Key    `json:"key,omitempty"`
 
+	// What the guitar track was split into, why it can't be split by where it
+	// sounds, and how far splitting it at Music.AI is.
+	Parts   []engine.Stem `json:"parts,omitempty"`
+	Unsplit string        `json:"unsplit,omitempty"`
+	Lead    *leadView     `json:"lead,omitempty"`
+
 	// Only when one song is asked for, because they are long.
 	Beats  []float64     `json:"beats,omitempty"`
 	Chords []music.Chord `json:"chords,omitempty"`
@@ -70,6 +77,7 @@ func (s *Server) view(r *http.Request, job store.Job) (jobView, error) {
 		ID: job.ID, Title: job.Title, Model: job.Model, State: job.State, Created: job.CreatedAt, Kept: job.Kept,
 		Seconds: job.Result.Seconds, BPM: job.Result.BPM, FirstBeat: job.Result.FirstBeat, Stems: job.Result.Stems,
 		Shared: job.Shared && s.config.Sharing != SharingOff, Key: job.Key,
+		Parts: parts(job), Unsplit: job.Result.Unsplit, Lead: s.leadView(job),
 	}
 	if !job.Kept {
 		view.Expires = job.ExpiresAt
@@ -192,7 +200,11 @@ func (s *Server) getJob(source jobSource, own bool) http.HandlerFunc {
 		}
 		view.Beats, view.Chords, view.Corrected, view.ChordsVersion = job.Result.Beats, job.Chords, job.Corrected, job.HarmonyVersion
 		view.Suggested = job.Result.Sections
-		// Behind a link, nobody learns how the owner practises.
+		// Behind a link, nobody learns how the owner practises, or whether their
+		// account at another service works.
+		if !own {
+			view.Lead = nil
+		}
 		if own && job.State == store.Done {
 			if view.Practice, err = s.practice(r, job); err != nil {
 				internal(w, r, err)
@@ -394,7 +406,7 @@ func (s *Server) getStem(source jobSource) http.HandlerFunc {
 		stem, ext, _ := strings.Cut(r.PathValue("file"), ".")
 		for _, format := range stemFormats {
 			// The path is built from our own lists, never from the request.
-			if format.Ext != ext || !model.HasStem(stem) {
+			if format.Ext != ext || !model.HasStem(stem) && !hasPart(job, stem) {
 				continue
 			}
 			file, err := os.Open(filepath.Join(s.dir, job.ID, stem+"."+format.Ext))
@@ -433,9 +445,17 @@ func (s *Server) getArchive(source jobSource) http.HandlerFunc {
 		w.Header().Set("Cache-Control", "no-store")
 		attachment(w, name+" - stems.zip")
 		archive := zip.NewWriter(httpx.Writer(w))
-		for _, stem := range model.Stems {
+		tracks := slices.Clone(model.Stems)
+		for _, part := range parts(job) {
+			tracks = append(tracks, part.Name)
+		}
+		for i, stem := range tracks {
+			folder := ""
+			if i >= len(model.Stems) {
+				folder = "guitar parts/" // so that nobody mixes them with the whole guitar
+			}
 			// Stored as is: these files are compressed already.
-			entry, err := archive.CreateHeader(&zip.FileHeader{Name: name + " - " + stem + "." + format.Ext, Method: zip.Store, Modified: job.CreatedAt})
+			entry, err := archive.CreateHeader(&zip.FileHeader{Name: folder + name + " - " + stem + "." + format.Ext, Method: zip.Store, Modified: job.CreatedAt})
 			if err == nil {
 				err = copyFile(entry, filepath.Join(s.dir, job.ID, stem+"."+format.Ext))
 			}
@@ -482,7 +502,7 @@ func (s *Server) postCoach(w http.ResponseWriter, r *http.Request, user store.Us
 		return
 	}
 	song := coach.Song{Title: job.Title, Seconds: job.Result.Seconds, BPM: job.Result.BPM, Key: job.Key, Chords: job.Chords, Corrected: job.Corrected, Sections: job.Result.Sections}
-	for _, stem := range job.Result.Stems {
+	for _, stem := range slices.Concat(job.Result.Stems, parts(job)) {
 		song.Stems = append(song.Stems, coach.Stem{Name: stem.Name, LevelDB: stem.LevelDB})
 	}
 	if err := coach.Validate(song, body.Practice, body.Messages); err != nil {

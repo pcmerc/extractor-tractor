@@ -17,6 +17,7 @@ import (
 	"github.com/pcmerc/extractor-tractor/internal/coach"
 	"github.com/pcmerc/extractor-tractor/internal/engine"
 	"github.com/pcmerc/extractor-tractor/internal/httpx"
+	"github.com/pcmerc/extractor-tractor/internal/musicai"
 	"github.com/pcmerc/extractor-tractor/internal/store"
 	"github.com/pcmerc/extractor-tractor/internal/web"
 )
@@ -52,6 +53,7 @@ func cmdServe(ctx context.Context, args []string) error {
 	llmKey := flags.String("coach-key-file", "", "`file` with the API key for the coach's model")
 	flags.BoolVar(&llm.Insecure, "coach-insecure", false, "allow an unencrypted http address on another machine (private networks only)")
 	flags.IntVar(&config.CoachDaily, "coach-daily", 50, "questions one user can ask per day")
+	musicAI := flags.Bool("music-ai", false, "let users have guitar tracks split into lead and rhythm by Music.AI, an outside service that they pay with keys of their own")
 	if err := noArguments(flags, args); err != nil {
 		return err
 	}
@@ -80,6 +82,10 @@ func cmdServe(ctx context.Context, args []string) error {
 			return err
 		}
 		slog.Info("practice coach is on", "answers from", config.Coach.Where)
+	}
+	if *musicAI {
+		config.MusicAI = musicai.New(musicai.Address)
+		slog.Info("users can send guitar tracks to Music.AI")
 	}
 
 	privateFiles()

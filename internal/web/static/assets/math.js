@@ -116,10 +116,11 @@ export function countIn({ position, grid, count, rate }) {
 }
 
 // How loud each track is, given mute, solo and volume (0 to 1).
+// Tracks that are `off` are not on the page now, and count as if they didn't exist.
 export function gains(tracks) {
-  const anySolo = tracks.some((track) => track.solo);
+  const anySolo = tracks.some((track) => track.solo && !track.off);
   // Squaring makes the slider feel even to the ear.
-  return tracks.map((track) => (track.mute || (anySolo && !track.solo) ? 0 : track.volume ** 2));
+  return tracks.map((track) => (track.off || track.mute || (anySolo && !track.solo) ? 0 : track.volume ** 2));
 }
 
 // The tempo from the times (in seconds) of taps, and the time of a beat that

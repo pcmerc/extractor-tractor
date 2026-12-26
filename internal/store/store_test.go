@@ -522,3 +522,48 @@ func TestQuota(t *testing.T) {
 		t.Error(got)
 	}
 }
+
+func TestLeads(t *testing.T) {
+	s, ctx := open(t), t.Context()
+	alice, bob := addUser(t, s, "alice"), addUser(t, s, "bob")
+	quota := Quota{Active: 5, Stored: 5, Daily: 5, Queue: 5, KeepFor: time.Hour}
+	s.CreateJob(ctx, "song", alice.ID, "Song", "6stem", quota)
+	if _, err := s.StartLead(ctx, alice.ID, "song"); !errors.Is(err, ErrTaken) {
+		t.Errorf("unfinished song: %v", err)
+	}
+	s.NextJob(ctx)
+	s.FinishJob(ctx, "song", engine.Result{}, "")
+	state := func() string {
+		job, err := s.Job(ctx, alice.ID, "song")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return job.Lead.State + " " + job.Lead.Error
+	}
+	if _, err := s.StartLead(ctx, bob.ID, "song"); !errors.Is(err, ErrNotFound) || state() != " " {
+		t.Errorf("bob: %v, %q", err, state())
+	}
+	if remote, err := s.StartLead(ctx, alice.ID, "song"); err != nil || remote != "" || state() != "running " {
+		t.Errorf("start: %q, %v, %q", remote, err, state())
+	}
+	if _, err := s.StartLead(ctx, alice.ID, "song"); !errors.Is(err, ErrTaken) {
+		t.Errorf("twice at once: %v", err)
+	}
+	s.SetLeadRemote(ctx, "song", "job-1")
+	if err := s.InterruptLeads(ctx, "interrupted"); err != nil || state() != "failed interrupted" {
+		t.Errorf("restart: %v, %q", err, state())
+	}
+	if remote, err := s.StartLead(ctx, alice.ID, "song"); err != nil || remote != "job-1" || state() != "running " {
+		t.Errorf("again: %q, %v, %q", remote, err, state())
+	}
+	if err := s.FinishLead(ctx, "song", ""); err != nil || state() != "done " {
+		t.Errorf("finish: %v, %q", err, state())
+	}
+	if _, err := s.StartLead(ctx, alice.ID, "song"); !errors.Is(err, ErrTaken) {
+		t.Errorf("once more: %v", err)
+	}
+	s.DeleteJob(ctx, alice.ID, "song")
+	if err := s.FinishLead(ctx, "song", ""); !errors.Is(err, ErrNotFound) {
+		t.Errorf("deleted song: %v", err)
+	}
+}

@@ -56,6 +56,14 @@ type Job struct {
 	Harmony
 	Corrected      bool
 	HarmonyVersion int64 // for SaveHarmony
+
+	Lead Lead
+}
+
+// Lead is how far the guitar track has been split into lead and rhythm.
+type Lead struct {
+	State string // Running, Done, Failed, or empty if nobody asked for it
+	Error string // a musicai error code
 }
 
 // Quota limits what one user may do. Active and Stored also protect the server
@@ -145,7 +153,9 @@ func (s *Store) CreateJob(ctx context.Context, id string, userID int64, title, m
 const jobColumns = `id, user_id, title, model, state, error, result, created_at, finished_at, expires_at,
 	EXISTS (SELECT 1 FROM shares WHERE shares.job_id = jobs.id),
 	COALESCE((SELECT version FROM corrections WHERE corrections.job_id = jobs.id), 0),
-	COALESCE((SELECT harmony FROM corrections WHERE corrections.job_id = jobs.id), '')`
+	COALESCE((SELECT harmony FROM corrections WHERE corrections.job_id = jobs.id), ''),
+	COALESCE((SELECT state FROM leads WHERE leads.job_id = jobs.id), ''),
+	COALESCE((SELECT error FROM leads WHERE leads.job_id = jobs.id), '')`
 
 func scanJob(row interface{ Scan(...any) error }) (Job, error) {
 	var job Job
@@ -153,7 +163,7 @@ func scanJob(row interface{ Scan(...any) error }) (Job, error) {
 	var created, expires int64
 	var finished sql.NullInt64
 	if err := row.Scan(&job.ID, &job.UserID, &job.Title, &job.Model, &job.State, &job.Error, &result, &created, &finished, &expires,
-		&job.Shared, &job.HarmonyVersion, &harmony); err != nil {
+		&job.Shared, &job.HarmonyVersion, &harmony, &job.Lead.State, &job.Lead.Error); err != nil {
 		return Job{}, notFound(err)
 	}
 	if result != "" {

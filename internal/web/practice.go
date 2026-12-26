@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 
+	"github.com/pcmerc/extractor-tractor/internal/engine"
 	"github.com/pcmerc/extractor-tractor/internal/httpx"
 	"github.com/pcmerc/extractor-tractor/internal/music"
 	"github.com/pcmerc/extractor-tractor/internal/store"
@@ -37,7 +39,15 @@ type playerSettings struct {
 	Trainer   trainer         `json:"trainer"`
 	// Instrument is the one that the chords are written for.
 	Instrument music.Instrument `json:"instrument"`
+	// Split says how the guitar track is shown: empty for whole, or one of the
+	// names below.
+	Split string `json:"split"`
 }
+
+const (
+	splitSides = "sides" // what sounds in the middle and at the sides
+	splitLead  = "lead"  // lead and rhythm
+)
 
 type trackSettings struct {
 	Name   string  `json:"name"`
@@ -76,17 +86,15 @@ func (s span) valid(seconds float64) bool {
 }
 
 func (p *playerSettings) check(job store.Job) error {
-	ok := len(p.Tracks) <= len(job.Result.Stems) && between(p.Rate, 0.5, 1.5) && p.Semitones >= -12 && p.Semitones <= 12 &&
+	tracks := slices.Concat(job.Result.Stems, parts(job))
+	ok := len(p.Tracks) <= len(tracks) && (p.Split == "" || p.Split == splitSides || p.Split == splitLead) && between(p.Rate, 0.5, 1.5) && p.Semitones >= -12 && p.Semitones <= 12 &&
 		(p.Loop == nil || p.Loop.valid(job.Result.Seconds)) && (p.Loop != nil || !p.LoopOn) &&
 		p.Beats >= 0 && p.Beats <= 8 && (p.BPM == 0 || between(p.BPM, 30, 300)) &&
 		(p.Tapped == nil || between(*p.Tapped, 0, job.Result.Seconds+0.1)) && between(p.Click, 0, 1) &&
 		between(p.Trainer.From, 0.5, 1.5) && between(p.Trainer.To, 0.5, 1.5) && between(p.Trainer.Step, 0.01, 0.5) &&
 		p.Trainer.Every >= 1 && p.Trainer.Every <= 20 && p.Instrument.Valid()
 	for _, track := range p.Tracks {
-		known := false
-		for _, stem := range job.Result.Stems {
-			known = known || stem.Name == track.Name
-		}
+		known := slices.ContainsFunc(tracks, func(stem engine.Stem) bool { return stem.Name == track.Name })
 		ok = ok && known && between(track.Volume, 0, 1)
 	}
 	if !ok {

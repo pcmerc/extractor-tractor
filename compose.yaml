@@ -49,6 +49,7 @@ services:
       - -max-kept=${MAX_KEPT:-10}
       - -max-stored=${MAX_STORED:-20}
       - -max-daily=${MAX_DAILY:-10}
+      - -music-ai=${MUSIC_AI:-false}
       - -coach=${COACH:-}
       - -coach-url=${COACH_URL:-}
       - -coach-model=${COACH_MODEL:-}

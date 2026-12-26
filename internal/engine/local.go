@@ -134,11 +134,14 @@ func (l *Local) Separate(ctx context.Context, req Request, progress func(Progres
 		return Result{}, err
 	}
 
-	select {
-	case l.slots <- struct{}{}:
-		defer func() { <-l.slots }()
-	case <-ctx.Done():
-		return Result{}, ctx.Err()
+	plain := req.Model.ID == Plain.ID
+	if !plain { // converting is quick and needs little memory
+		select {
+		case l.slots <- struct{}{}:
+			defer func() { <-l.slots }()
+		case <-ctx.Done():
+			return Result{}, ctx.Err()
+		}
 	}
 
 	work, err := os.MkdirTemp(filepath.Dir(l.script), "job-")
@@ -163,7 +166,14 @@ func (l *Local) Separate(ctx context.Context, req Request, progress func(Progres
 		return Result{}, decodeError(ctx, err)
 	}
 
-	result, triedGPU, err := l.runModel(ctx, req.Model, l.Device, mix, separated, duration, progress)
+	var result Result
+	var triedGPU bool
+	if plain {
+		result.Stems = []Stem{{Name: Plain.Stems[0]}}
+		err = os.Rename(mix, filepath.Join(separated, Plain.Stems[0]+".f32"))
+	} else {
+		result, triedGPU, err = l.runModel(ctx, req.Model, l.Device, mix, separated, duration, progress)
+	}
 	if err != nil && triedGPU && l.Device == "auto" && ctx.Err() == nil && Code(err) != CodeTimeout {
 		// A song may need more memory than the GPU has, and some drivers crash.
 		slog.Warn("the GPU failed; trying again on the processor", "error", err)
@@ -175,9 +185,10 @@ func (l *Local) Separate(ctx context.Context, req Request, progress func(Progres
 	result.Seconds = duration.Seconds()
 	os.Remove(mix)
 
-	total := float64(len(req.Model.Stems) * len(req.Formats))
+	tracks := result.tracks(req.Model)
+	total := float64(len(tracks) * len(req.Formats))
 	done := 0.0
-	for _, stem := range req.Model.Stems {
+	for _, stem := range tracks {
 		raw := filepath.Join(separated, stem+".f32")
 		for _, format := range req.Formats {
 			progress(Progress{StageEncoding, done / total})
@@ -353,6 +364,8 @@ func (l *Local) runModel(ctx context.Context, model catalog.Model, device, mix, 
 			Key       *music.Key      `json:"key"`
 			Chords    []music.Chord   `json:"chords"`
 			Sections  []music.Section `json:"sections"`
+			Parts     []Stem          `json:"parts"`
+			Unsplit   string          `json:"unsplit"`
 			GPU       bool            `json:"gpu"`
 		}
 		if json.Unmarshal(scanner.Bytes(), &message) != nil {
@@ -373,7 +386,7 @@ func (l *Local) runModel(ctx context.Context, model catalog.Model, device, mix, 
 				code = CodeNotReady
 			}
 		case "result":
-			result = &Result{Stems: message.Stems, Key: message.Key, Chords: message.Chords, Sections: message.Sections}
+			result = &Result{Stems: message.Stems, Key: message.Key, Chords: message.Chords, Sections: message.Sections, Parts: message.Parts, Unsplit: message.Unsplit}
 			if message.BPM != nil && message.FirstBeat != nil {
 				result.BPM, result.FirstBeat, result.Beats = *message.BPM, *message.FirstBeat, message.Beats
 			}
