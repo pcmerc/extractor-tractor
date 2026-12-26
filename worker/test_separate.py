@@ -82,6 +82,20 @@ def test_writes_every_stem_at_full_length(job):
     assert fractions == sorted(fractions) and fractions[-1] <= 1
 
 
+def test_gives_the_same_result_every_time(job):
+    """Or a song that can be counted at two tempos gets another one each time."""
+
+    def once():
+        code, messages, errors = run(job)
+        assert code == 0, errors
+        return messages[-1], {name: np.fromfile(Path(job["out"]) / f"{name}.f32", "<f4") for name in SOURCES}
+
+    (first, before), (second, after) = once(), once()
+    for name in SOURCES:
+        assert np.allclose(before[name], after[name], atol=1e-5), name
+    assert first == second
+
+
 def test_splits_the_guitar(tmp_path):
     """The stems of the tiny model are noise, so this looks at the function itself."""
     import torch
