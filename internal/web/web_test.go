@@ -52,7 +52,7 @@ func start(t *testing.T, backend engine.Backend, change func(*Config)) *app {
 	address := "http://" + web.Listener.Addr().String()
 	config := Config{
 		PublicURL: address, DataDir: dir, Registration: RegistrationInvite, Sharing: SharingAccounts, MaxUpload: 4 << 20, MaxDuration: time.Minute,
-		Quota: store.Quota{Active: 2, Stored: 5, Daily: 5, Queue: 10, KeepFor: time.Hour}, Parallel: 1, CoachDaily: 3,
+		Quota: store.Quota{Active: 2, Stored: 5, Kept: 1, Daily: 5, Queue: 10, KeepFor: time.Hour}, Parallel: 1, CoachDaily: 3,
 	}
 	if change != nil {
 		change(&config)
@@ -316,6 +316,7 @@ func TestEveryPrivateRouteNeedsSignIn(t *testing.T) {
 	for _, target := range []string{
 		"GET /api/jobs", "POST /api/jobs?model=6stem", "GET /api/jobs/x", "DELETE /api/jobs/x", "GET /api/jobs/x/stems/drums.mp3",
 		"GET /api/jobs/x/archive", "PATCH /api/jobs/x/practice", "POST /api/jobs/x/coach", "POST /api/jobs/x/share", "DELETE /api/jobs/x/share",
+		"PUT /api/jobs/x/keep", "DELETE /api/jobs/x/keep", "PUT /api/jobs/x/chords", "DELETE /api/jobs/x/chords",
 		"GET /api/shared/x", "GET /api/shared/x/stems/drums.mp3", "GET /api/shared/x/archive", "POST /api/account/password", "POST /api/account/delete",
 	} {
 		method, path, _ := strings.Cut(target, " ")
@@ -418,6 +419,124 @@ func TestPractice(t *testing.T) {
 	}
 }
 
+func TestKeep(t *testing.T) {
+	a := start(t, enginetest.New(t, enginetest.Works), nil)
+	alice := a.user("alice")
+	song := enginetest.Song(t, "mp3")
+	_, first := alice.upload(song, "First.mp3")
+	if status, _ := alice.json("PUT", "/api/jobs/"+first.ID+"/keep", nil); status != http.StatusConflict {
+		t.Errorf("unfinished song: got %d", status)
+	}
+	alice.wait(first.ID)
+	_, second := alice.upload(song, "Second.mp3")
+	alice.wait(second.ID)
+
+	status, reply := alice.json("PUT", "/api/jobs/"+first.ID+"/keep", nil)
+	if _, expires := reply["expires"]; status != http.StatusOK || reply["kept"] != true || expires {
+		t.Errorf("keep: %d %v", status, reply)
+	}
+	if status, reply := alice.json("PUT", "/api/jobs/"+second.ID+"/keep", nil); status != http.StatusTooManyRequests || reply["error"] != "quota" {
+		t.Errorf("one too many: %d %v", status, reply)
+	}
+	status, reply = alice.json("DELETE", "/api/jobs/"+first.ID+"/keep", nil)
+	expires, err := time.Parse(time.RFC3339, fmt.Sprint(reply["expires"]))
+	if status != http.StatusOK || reply["kept"] != false || err != nil || time.Until(expires) > time.Hour || time.Until(expires) < 50*time.Minute {
+		t.Errorf("stop keeping: %d %v %v", status, reply, err)
+	}
+	if status, _ := alice.json("PUT", "/api/jobs/"+second.ID+"/keep", nil); status != http.StatusOK {
+		t.Errorf("keep another one instead: got %d", status)
+	}
+}
+
+func TestChords(t *testing.T) {
+	var question []byte
+	llm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		question, _ = io.ReadAll(r.Body)
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+	}))
+	t.Cleanup(llm.Close)
+	a := start(t, enginetest.New(t, enginetest.Works), func(c *Config) {
+		var err error
+		if c.Coach, err = coach.New(coach.Config{Provider: "openai", URL: llm.URL, Model: "m"}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	alice, bob := a.user("alice"), a.user("bob")
+	_, job := alice.upload(enginetest.Song(t, "mp3"), "Song.mp3")
+	own := "/api/jobs/" + job.ID
+	chord := func(start float64, root int, kind string) map[string]any {
+		return map[string]any{"start": start, "root": root, "kind": kind}
+	}
+	body := func(version int, key any, chords ...any) map[string]any {
+		return map[string]any{"version": version, "key": key, "chords": chords}
+	}
+	eMinor := map[string]any{"root": 4, "minor": true}
+	good := body(0, eMinor, chord(0, 4, "min"), chord(1.5, 11, "min7b5"))
+	if status, _ := alice.json("PUT", own+"/chords", good); status != http.StatusConflict {
+		t.Errorf("unfinished song: got %d", status)
+	}
+	before := alice.wait(job.ID)
+
+	for name, bad := range map[string]map[string]any{
+		"no key":       body(0, nil, chord(0, 4, "min")),
+		"wrong key":    body(0, map[string]any{"root": 12}, chord(0, 4, "min")),
+		"no chords":    body(0, eMinor),
+		"wrong root":   body(0, eMinor, chord(0, -1, "min")),
+		"wrong kind":   body(0, eMinor, chord(0, 4, "<script>")),
+		"backwards":    body(0, eMinor, chord(1, 4, "min"), chord(1, 5, "maj")),
+		"before":       body(0, eMinor, chord(-1, 4, "min")),
+		"after":        body(0, eMinor, chord(0, 4, "min"), chord(500, 4, "min")),
+		"unknown":      {"version": 0, "key": eMinor, "chords": []any{chord(0, 4, "min")}, "note": "x"},
+		"extra":        body(0, eMinor, map[string]any{"start": 0, "root": 4, "kind": "min", "text": "x"}),
+		"too many":     body(0, eMinor, slices.Repeat([]any{chord(0, 4, "min")}, maxChords+1)...),
+		"far too many": body(0, eMinor, slices.Repeat([]any{chord(0, 4, "min")}, 5*maxChords)...),
+	} {
+		if status, _ := alice.json("PUT", own+"/chords", bad); status != http.StatusBadRequest {
+			t.Errorf("%s: got %d", name, status)
+		}
+	}
+	if view := alice.wait(job.ID); !reflect.DeepEqual(view, before) || view.Corrected {
+		t.Errorf("refused changes had an effect: %+v", view)
+	}
+
+	if status, reply := alice.json("PUT", own+"/chords", good); status != http.StatusOK || reply["version"] != 1.0 {
+		t.Fatalf("got %d %v", status, reply)
+	}
+	if status, reply := alice.json("PUT", own+"/chords", body(0, eMinor, chord(0, 0, "maj"))); status != http.StatusConflict || reply["error"] != "changed" {
+		t.Errorf("out of date: %d %v", status, reply)
+	}
+	// The owner, the library, people behind a link and the coach all get them.
+	_, reply := alice.json("POST", own+"/share", nil)
+	_, secret, _ := strings.Cut(reply["link"].(string), "/#/shared/")
+	for who, get := range map[string]func() []byte{
+		"alice": func() []byte { _, data, _ := alice.send("GET", own, nil, nil); return data },
+		"bob":   func() []byte { _, data, _ := bob.send("GET", "/api/shared/"+secret, nil, nil); return data },
+	} {
+		var view jobView
+		if json.Unmarshal(get(), &view); !view.Corrected || view.Key.String() != "E minor" || len(view.Chords) != 2 || view.Chords[1].Kind != "min7b5" {
+			t.Errorf("%s: %+v", who, view)
+		}
+	}
+	var list []jobView
+	if _, data, _ := alice.send("GET", "/api/jobs", nil, nil); json.Unmarshal(data, &list) != nil || list[0].Key.String() != "E minor" {
+		t.Errorf("library: %s", data)
+	}
+	alice.json("POST", own+"/coach", map[string]any{
+		"messages": []any{map[string]any{"role": "user", "content": "Which chords?"}}, "practice": map[string]any{"speed": 1},
+	})
+	if !strings.Contains(string(question), "corrected key: E minor") || !strings.Contains(string(question), "0:00 Em, 0:01 Bm7♭5") {
+		t.Errorf("coach: %s", question)
+	}
+
+	status, reply := alice.json("DELETE", own+"/chords", nil)
+	if chords, _ := reply["chords"].([]any); status != http.StatusOK || reply["version"] != 2.0 || len(chords) != len(before.Chords) {
+		t.Errorf("back to the estimates: %d %v", status, reply)
+	}
+	if view := alice.wait(job.ID); view.Corrected || !reflect.DeepEqual(view.Chords, before.Chords) || !reflect.DeepEqual(view.Key, before.Key) {
+		t.Errorf("after going back: %+v", view)
+	}
+}
+
 func TestSharing(t *testing.T) {
 	for _, mode := range []string{SharingAccounts, SharingAnyone, SharingOff} {
 		t.Run(mode, func(t *testing.T) {
@@ -478,7 +597,8 @@ func TestSharing(t *testing.T) {
 			expect("wrong link", bob, "/api/shared/nope", http.StatusNotFound)
 			expect("job ID as link", bob, "/api/shared/"+job.ID, http.StatusNotFound)
 			// The link opens the song but gives no other rights over it.
-			for _, target := range []string{"GET " + own, "DELETE " + own, "DELETE " + first, "POST " + own + "/coach", "POST " + first + "/coach", "POST " + first + "/share", "PATCH " + own + "/practice", "PATCH " + first + "/practice"} {
+			for _, target := range []string{"GET " + own, "DELETE " + own, "DELETE " + first, "POST " + own + "/coach", "POST " + first + "/coach", "POST " + first + "/share", "PATCH " + own + "/practice", "PATCH " + first + "/practice",
+				"PUT " + own + "/keep", "DELETE " + own + "/keep", "PUT " + first + "/keep", "PUT " + own + "/chords", "DELETE " + own + "/chords", "PUT " + first + "/chords"} {
 				method, path, _ := strings.Cut(target, " ")
 				if status, _, _ := bob.send(method, path, strings.NewReader("{}"), nil); status < 400 {
 					t.Errorf("bob, %s: got %d", target, status)

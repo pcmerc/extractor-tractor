@@ -4,13 +4,18 @@
 // A key is {root, minor} and a chord {start, root, kind}. A root counts
 // semitones up from C.
 
-const suffixes = { maj: "", min: "m", 7: "7", min7: "m7", maj7: "maj7" };
+const suffixes = {
+  maj: "", min: "m", 7: "7", min7: "m7", maj7: "maj7",
+  5: "5", 6: "6", min6: "m6", 9: "9", add9: "add9", sus2: "sus2", sus4: "sus4", dim: "dim", dim7: "dim7", min7b5: "m7♭5", aug: "aug",
+};
+// The kinds that a person can choose, with the usual ones first.
+export const kinds = ["maj", "min", "7", "min7", "maj7", "sus4", "sus2", "6", "min6", "9", "add9", "5", "dim", "dim7", "min7b5", "aug", "none"];
 const sharps = ["C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B"];
 const flats = ["C", "D♭", "D", "E♭", "E", "F", "G♭", "G", "A♭", "A", "B♭", "B"];
 
 const wrap = (root) => ((root % 12) + 12) % 12;
 
-function note(key, root) {
+export function note(key, root) {
   const major = key.minor ? wrap(key.root + 3) : key.root; // the major key with the same notes
   const degree = wrap(root - major);
   const inKey = [0, 2, 4, 5, 7, 9, 11].includes(degree);
@@ -46,4 +51,66 @@ export function beatsWithin(grid, start, end) {
   if (!inside.length) return null;
   const period = inside.length > 1 ? (inside.at(-1) - inside[0]) / (inside.length - 1) : end - start;
   return { first: Math.max(0, inside[0] - start), period };
+}
+
+// --- Correcting chords. All of these return a new list.
+
+const GAP = 0.1; // seconds that a chord lasts at least
+const round = (time) => Math.round(time * 1000) / 1000;
+
+export const sameChord = (a, b) => a.kind === b.kind && (a.kind === "none" || a.root === b.root);
+
+// Renames one chord, or all with the same name. Neighbours that end up with the
+// same name become one chord.
+export function changeChord(chords, index, { root, kind }, everywhere = false) {
+  const from = chords[index];
+  const changed = chords.map((chord, i) => (i === index || (everywhere && sameChord(chord, from)) ? { start: chord.start, root, kind } : chord));
+  return changed.filter((chord, i) => !i || !sameChord(chord, changed[i - 1]) || (chord === chords[i] && changed[i - 1] === chords[i - 1]));
+}
+
+// Gives the time of a chord to the one before it, or of the first one to the second.
+export function removeChord(chords, index) {
+  if (chords.length < 2) return chords;
+  if (!index) return [{ ...chords[1], start: chords[0].start }, ...chords.slice(2)];
+  const next = chords[index + 1];
+  return [...chords.slice(0, index), ...chords.slice(next && sameChord(next, chords[index - 1]) ? index + 2 : index + 1)];
+}
+
+export const moveChord = (chords, index, start) => chords.map((chord, i) => (i === index ? { ...chord, start } : chord));
+
+export const splitChord = (chords, index, time) => [...chords.slice(0, index + 1), { ...chords[index], start: time }, ...chords.slice(index + 1)];
+
+// Where a chord would start one beat earlier (-1) or later (1), or null when
+// there is no room. Without beats, it moves by a quarter of a second.
+export function movedStart(chords, index, grid, seconds, direction) {
+  const { start } = chords[index];
+  const low = index ? chords[index - 1].start + GAP : 0;
+  const high = (chords[index + 1]?.start ?? seconds) - GAP;
+  let to = direction < 0 ? grid.findLast((beat) => beat < start - 0.05) : grid.find((beat) => beat > start + 0.05);
+  if (!grid.length) to = start + direction / 4;
+  if (!index && direction < 0 && start > 0) to = Math.max(0, to ?? 0);
+  return to >= low && to <= high ? round(to) : null;
+}
+
+// Where to split a chord in two: at the beat closest to the position, if that is
+// inside the chord, or else to its middle. Null when the chord is too short.
+export function splitTime(chords, index, grid, seconds, position) {
+  const low = chords[index].start + GAP;
+  const high = (chords[index + 1]?.start ?? seconds) - GAP;
+  if (high <= low) return null;
+  const wanted = position > low && position < high ? position : (low + high) / 2;
+  const beats = grid.filter((beat) => beat >= low && beat <= high);
+  return round(beats.length ? beats.reduce((best, beat) => (Math.abs(beat - wanted) < Math.abs(best - wanted) ? beat : best)) : wanted);
+}
+
+// The chords of a song by how long each is played in total, longest first.
+export function usualChords(chords, seconds) {
+  const found = [];
+  chords.forEach((chord, i) => {
+    if (chord.kind === "none") return;
+    let entry = found.find((one) => sameChord(one, chord));
+    if (!entry) found.push((entry = { root: chord.root, kind: chord.kind, total: 0 }));
+    entry.total += (chords[i + 1]?.start ?? seconds) - chord.start;
+  });
+  return found.sort((a, b) => b.total - a.total).map(({ root, kind }) => ({ root, kind }));
 }

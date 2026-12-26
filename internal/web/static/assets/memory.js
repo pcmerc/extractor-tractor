@@ -16,7 +16,6 @@ function stored(key) {
 export class Memory {
   constructor(job, base, own) {
     this.path = own ? `${base}/practice` : null;
-    this.base = base;
     this.key = `song:${job.id}`;
     const old = stored(this.key); // also for own songs, from before the server kept it
     this.player = job.practice?.player ?? old;
@@ -53,10 +52,10 @@ export class Memory {
     this.sections = sections;
   }
 
-  // Gets the sections that were changed on another device.
-  async refresh() {
-    if (this.path) this.sections = (await api("GET", this.base)).practice?.sections ?? [];
-    return this.sections;
+  // Takes over the sections of a song that was loaded again, in case they were
+  // changed on another device.
+  refresh(job) {
+    this.sections = job.practice?.sections ?? [];
   }
 
   close() {

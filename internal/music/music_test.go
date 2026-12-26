@@ -13,6 +13,7 @@ func TestNames(t *testing.T) {
 		fmt.Sprint(c.Up(-1)): "B major", fmt.Sprint(g.Up(14)): "A minor",
 		c.Name(Chord{0, 9, Min}): "Am", c.Name(Chord{0, 10, Maj}): "B♭", c.Name(Chord{0, 6, Min7}): "F♯m7", c.Name(Chord{0, 0, Silent}): "–",
 		a.Name(Chord{0, 6, Min}): "F♯m", a.Name(Chord{0, 10, Maj7}): "B♭maj7", e.Name(Chord{0, 11, Seven}): "B7", e.Name(Chord{0, 8, Min}): "G♯m",
+		c.Name(Chord{0, 11, "min7b5"}): "Bm7♭5", c.Name(Chord{0, 2, "sus4"}): "Dsus4", c.Name(Chord{0, 7, "9"}): "G9", c.Name(Chord{0, 4, "min6"}): "Em6",
 		g.Name(Chord{0, 3, Maj}): "E♭", ab.Name(Chord{0, 1, Maj}.Up(12)): "D♭",
 	} {
 		if got != want {

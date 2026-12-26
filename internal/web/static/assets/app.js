@@ -1,5 +1,6 @@
 // Accounts, the song library and moving between pages.
 import { $, api, ApiError, confirmDialog, h, notify } from "./dom.js";
+import { canKeep, keepLabel, lifetime, toggleKeep } from "./keep.js";
 import { clock } from "./math.js";
 import { keyName } from "./music.js";
 import { songPage } from "./song.js";
@@ -128,13 +129,8 @@ function status(job) {
     case "failed":
       return job.error;
     default:
-      return `${clock(job.seconds)}${job.bpm ? ` · ${Math.round(job.bpm)} BPM` : ""}${job.key ? ` · ${keyName(job.key)}` : ""} · ${daysLeft(job.expires)}${job.shared ? " · shared" : ""}`;
+      return `${clock(job.seconds)}${job.bpm ? ` · ${Math.round(job.bpm)} BPM` : ""}${job.key ? ` · ${keyName(job.key)}` : ""} · ${lifetime(job)}${job.shared ? " · shared" : ""}`;
   }
-}
-
-function daysLeft(date) {
-  const days = Math.ceil((new Date(date) - Date.now()) / 86400000);
-  return days <= 1 ? "deleted within a day" : `deleted in ${days} days`;
 }
 
 function library() {
@@ -223,9 +219,17 @@ function library() {
       const title = job.state === "done" ? h("a", { href: `#/song/${job.id}` }, job.title) : h("strong", {}, job.title);
       const state = h("span", {});
       const bar = job.state === "running" ? h("progress", { max: 1, "aria-label": "Separation progress" }) : null;
-      entry = { key, state, bar, element: h("li", { class: `song ${job.state}` }, h("div", { class: "what" }, title, state), bar,
-        h("button", { class: "quiet", "aria-label": `${job.state === "done" ? "Delete" : "Remove"} ${job.title}`, onclick: () => remove(job) }, job.state === "running" || job.state === "queued" ? "Cancel" : "Delete")) };
+      const keep = h("button", { class: "quiet", onclick: () => toggleKeep(entry.job).then(refresh) });
+      entry = { key, state, bar, keep, element: h("li", { class: `song ${job.state}` }, h("div", { class: "what" }, title, state), bar,
+        h("div", { class: "row" }, keep,
+          h("button", { class: "quiet", "aria-label": `${job.state === "done" ? "Delete" : "Remove"} ${job.title}`, onclick: () => remove(job) }, job.state === "running" || job.state === "queued" ? "Cancel" : "Delete"))) };
       rows.set(job.id, entry);
+    }
+    entry.job = job;
+    entry.keep.hidden = !canKeep(job, limits);
+    if (entry.keep.textContent !== keepLabel(job)) {
+      entry.keep.textContent = keepLabel(job);
+      entry.keep.setAttribute("aria-label", `${keepLabel(job)} ${job.title}`);
     }
     if (entry.state.textContent !== text) entry.state.textContent = text;
     if (entry.bar) {
@@ -243,8 +247,10 @@ function library() {
       if (gone) return;
       const elements = jobs.map(row);
       const busy = list.querySelector(".busy");
-      list.replaceChildren(...(busy ? [busy] : []), ...elements,
-        ...(jobs.length || busy ? [] : [h("li", { class: "empty" }, "No songs yet. Your separated tracks will show up here.")]));
+      const next = [...(busy ? [busy] : []), ...elements,
+        ...(jobs.length || busy ? [] : [h("li", { class: "empty" }, "No songs yet. Your separated tracks will show up here.")])];
+      // Putting a row back in its place would take the focus from its buttons.
+      if (next.length !== list.children.length || next.some((element, i) => element !== list.children[i])) list.replaceChildren(...next);
       if (jobs.some((job) => job.state === "running" || job.state === "queued")) delay = 1500;
       else delay = 0; // nothing will change by itself
     } catch (error) {
@@ -261,7 +267,7 @@ function library() {
   show("Songs",
     h("section", { class: "add" }, h("h1", {}, "Your songs"), picker, drop, h("div", { class: "options" }, choice, note)),
     list,
-    h("p", { class: "fine" }, `Songs are private to you unless you share them, and are deleted after ${limits.keep_days} days. You can split ${limits.daily} a day and keep ${limits.stored}.`));
+    h("p", { class: "fine" }, `Songs are private to you unless you share them, and are deleted after ${limits.keep_days} days${limits.kept ? " unless you keep them" : ""}. You can split ${limits.daily} a day and have ${limits.stored} here${limits.kept ? `, and keep ${Math.min(limits.kept, limits.stored)} of them` : ""}.`));
   refresh();
 }
 

@@ -24,6 +24,7 @@ var (
 	ErrTaken    = errors.New("username is taken")
 	ErrInvite   = errors.New("invite is invalid, expired or used")
 	ErrQuota    = errors.New("quota reached")
+	ErrChanged  = errors.New("changed by someone else meanwhile")
 )
 
 // Store is safe for concurrent use, also by several processes: the command line
@@ -88,6 +89,15 @@ CREATE TABLE IF NOT EXISTS practice (
 	job_id   TEXT PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE,
 	player   TEXT NOT NULL DEFAULT '',
 	sections TEXT NOT NULL DEFAULT ''
+) STRICT, WITHOUT ROWID;
+
+-- The key and the chords of a song as its owner corrected them, as JSON, or empty
+-- once they went back to the estimate. The version tells whether a page that
+-- wants to change them has seen the latest ones. It goes away with the song.
+CREATE TABLE IF NOT EXISTS corrections (
+	job_id  TEXT PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE,
+	version INTEGER NOT NULL,
+	harmony TEXT NOT NULL
 ) STRICT, WITHOUT ROWID;
 
 -- What each user has done today. Kept apart from jobs so that deleting a job

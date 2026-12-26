@@ -46,6 +46,8 @@ services:
       - -registration=${REGISTRATION:-invite}
       - -sharing=${SHARING:-accounts}
       - -keep-for=${KEEP_FOR:-168h}
+      - -max-kept=${MAX_KEPT:-10}
+      - -max-stored=${MAX_STORED:-20}
       - -max-daily=${MAX_DAILY:-10}
       - -coach=${COACH:-}
       - -coach-url=${COACH_URL:-}

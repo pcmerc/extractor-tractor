@@ -1,8 +1,10 @@
 // The practice page of one song.
 import { Player } from "./audio.js";
+import { chordEditor } from "./chord-editor.js";
 import { chordStrip } from "./chords.js";
 import { coachPanel } from "./coach.js";
 import { api, askDialog, h, notify } from "./dom.js";
+import { canKeep, keepLabel, lifetime, toggleKeep } from "./keep.js";
 import { beatGrid, clamp, clock, peaks, tapTempo, wav } from "./math.js";
 import { Memory } from "./memory.js";
 import { keyName, up } from "./music.js";
@@ -83,14 +85,30 @@ export async function songPage(base, session, { own }) {
 
   const go = (position) => player.seek(position).then(draw);
   // Songs from an older engine have no chords.
-  const chords = job.key && job.chords ? chordStrip(job, (time) => go(time)) : null;
+  const chords = job.key && job.chords ? chordStrip(job, (i) => {
+    if (editor?.open) editor.select(i);
+    go(job.chords[i].start);
+  }) : null;
+  const editor = chords && own ? chordEditor(job, base, { changed: drawHarmony, pick: chords.pick, go, position: () => player.position }) : null;
+  const chordsTitle = h("span", { class: "label" });
+  // Not taking the focus keeps Space for playing.
+  const correct = editor && h("button", { class: "link", "aria-expanded": "false", onmousedown: (event) => event.preventDefault(), onclick: () => {
+    editor.show(!editor.open);
+    correct.textContent = editor.open ? "Done" : "Correct them";
+    correct.setAttribute("aria-expanded", String(editor.open));
+  } }, "Correct them");
+  function drawHarmony() {
+    chords.update();
+    drawKey();
+    draw();
+  }
 
   // --- Speed and key
 
   const speedValue = h("output", {});
   const speed = h("input", { type: "range", min: 50, max: 150, step: 5, value: state.rate * 100, "aria-label": "Speed",
     oninput: () => setPitch({ rate: Number(speed.value) / 100 }) });
-  const keyValue = h("output", job.key ? { class: "key", title: "Estimated from the recording" } : {});
+  const keyValue = h("output", job.key ? { class: "key" } : {});
   function drawSpeed() {
     speed.value = state.rate * 100;
     speedValue.textContent = percent(state.rate);
@@ -99,12 +117,17 @@ export async function songPage(base, session, { own }) {
     Object.assign(state, change);
     state.semitones = clamp(state.semitones, -12, 12);
     drawSpeed();
+    drawKey();
+    chords?.transpose(state.semitones);
+    editor?.transpose(state.semitones);
+    save();
+    player.applyPitch();
+  }
+  function drawKey() {
     const steps = state.semitones && `${state.semitones > 0 ? "+" : "−"}${Math.abs(state.semitones)}`;
     if (job.key) keyValue.textContent = keyName(up(job.key, state.semitones)) + (steps ? ` (${steps})` : "");
     else keyValue.textContent = steps || "Original";
-    chords?.transpose(state.semitones);
-    save();
-    player.applyPitch();
+    chordsTitle.textContent = job.corrected ? "Chords, estimated and then corrected by hand" : "Chords, estimated from the recording. Check them by ear.";
   }
 
   // --- Tempo, count-in and metronome
@@ -120,6 +143,7 @@ export async function songPage(base, session, { own }) {
     tempo.value = state.bpm ? String(Math.round(state.bpm * 10) / 10) : "";
     state.grid = beatGrid({ beats: job.beats, bpm: job.bpm, firstBeat: job.first_beat, wanted: state.bpm, tapped: state.tapped, duration: job.seconds });
     chords?.beats(state.grid);
+    editor?.beats(state.grid);
     save();
     player.applyClick();
   }
@@ -274,9 +298,15 @@ export async function songPage(base, session, { own }) {
     if (name) await changeSections(memory.sections.map((one) => (one === section ? { ...one, name } : one)));
   }
   const remove = (section) => changeSections(memory.sections.filter((one) => one !== section));
-  // Another device may have changed them while this page was in the background.
-  function onReturn() {
-    if (document.visibilityState === "visible" && !document.querySelector("dialog[open]")) memory.refresh().then(drawSections, () => {});
+  // Another device may have changed them or the chords while this page was in the
+  // background.
+  async function onReturn() {
+    if (!own || document.visibilityState !== "visible" || document.querySelector("dialog[open]")) return;
+    const latest = await api("GET", base).catch(() => null);
+    if (!latest || cancel.signal.aborted) return;
+    memory.refresh(latest);
+    drawSections();
+    editor?.refresh(latest);
   }
 
   // --- Tracks
@@ -488,14 +518,22 @@ export async function songPage(base, session, { own }) {
   const shareButton = h("button", { onclick: () => shareDialog(job, session.sharing, drawShare) });
   const drawShare = () => (shareButton.textContent = job.shared ? "Shared" : "Share");
   drawShare();
+  const keepButton = h("button", { onclick: () => toggleKeep(job).then(drawKeep) });
+  const keepText = h("span", { class: "loop-text" });
+  const drawKeep = () => {
+    keepButton.textContent = keepLabel(job);
+    keepText.textContent = job.kept ? "" : `Will be ${lifetime(job)}`;
+  };
+  drawKeep();
 
   const elements = [
     session.user && h("a", { class: "back", href: "#/" }, "Your songs"),
     h("div", { class: "title-row" }, h("h1", { class: "song-title" }, job.title),
-      own ? session.sharing !== "off" && shareButton : h("span", { class: "shared-note" }, "Shared with you")),
+      own ? h("div", { class: "row" }, keepText, canKeep(job, session.limits) && keepButton, session.sharing !== "off" && shareButton)
+        : h("span", { class: "shared-note" }, "Shared with you")),
     h("section", { class: "deck", "aria-label": "Player" },
       h("div", { class: "transport" }, playButton, h("div", { class: "where" }, time, seek)),
-      chords && h("div", { class: "control" }, h("span", { class: "label" }, "Chords, estimated from the recording. Check them by ear."), chords.element),
+      chords && h("div", { class: "control" }, h("div", { class: "row between" }, chordsTitle, correct), chords.element, editor?.element),
       h("div", { class: "settings" },
         control("Speed", speed, speedValue),
         control("Key", h("button", { "aria-label": "Key down", onclick: () => setPitch({ semitones: state.semitones - 1 }) }, "−"), keyValue,
@@ -527,6 +565,7 @@ export async function songPage(base, session, { own }) {
     cancel.abort();
     cancelAnimationFrame(frame);
     memory.close();
+    editor?.close();
     document.removeEventListener("keydown", onKey);
     document.removeEventListener("visibilitychange", onReturn);
     scheme.removeEventListener("change", recolor);

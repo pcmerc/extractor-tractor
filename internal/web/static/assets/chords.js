@@ -5,43 +5,67 @@ import { beatsWithin, chordAt, chordName, up } from "./music.js";
 
 const SECOND = 5; // rem
 
-// `go` is called with a time when a chord is clicked.
-export function chordStrip({ chords, key, seconds }, go) {
-  const boxes = chords.map((chord, i) => {
-    const end = chords[i + 1]?.start ?? seconds;
-    // Tab would need a hundred steps to get past them; the position slider does
-    // the same for the keyboard. Not taking the focus keeps Space for playing.
-    const element = h("button", { tabindex: "-1", onclick: () => go(chord.start), onmousedown: (event) => event.preventDefault() });
-    element.style.left = `${chord.start * SECOND}rem`;
-    element.style.width = `${(end - chord.start) * SECOND}rem`;
-    return { chord, end, element };
-  });
-  const line = h("div", { class: "line" }, ...boxes.map((box) => box.element));
+// Shows job.chords in job.key. `pick` is called with the number of a chord that
+// was clicked.
+export function chordStrip(job, pick) {
+  const line = h("div", { class: "line" });
+  let boxes = [];
+  let semitones = 0;
+  let grid = [];
+  let loop = null;
+  let picked = -1;
   let current = -1;
+
+  // Name the chords as they sound after a key change.
+  function drawNames() {
+    for (const { chord, element } of boxes) {
+      const [root, kind] = chordName(up(job.key, semitones), up(chord, semitones));
+      element.replaceChildren(root, h("small", {}, kind));
+      element.setAttribute("aria-label", `${chord.kind === "none" ? "No chord" : root + kind} at ${clock(chord.start)}`);
+    }
+  }
+  function drawBeats() {
+    for (const { chord, end, element } of boxes) {
+      const beats = beatsWithin(grid, chord.start, end);
+      element.style.setProperty("--first", `${(beats?.first ?? 0) * SECOND}rem`);
+      element.style.setProperty("--beat", `${(beats?.period ?? end - chord.start) * SECOND}rem`);
+    }
+  }
+  // Show which chords are left out while a loop repeats.
+  function drawLoop() {
+    for (const { chord, end, element } of boxes) element.classList.toggle("outside", Boolean(loop) && (end <= loop.start + 0.05 || chord.start >= loop.end - 0.05));
+  }
+  const drawPicked = () => boxes.forEach(({ element }, i) => element.classList.toggle("picked", i === picked));
+
+  function update() {
+    boxes = job.chords.map((chord, i) => {
+      const end = job.chords[i + 1]?.start ?? job.seconds;
+      // Tab would need a hundred steps to get past them; the position slider does
+      // the same for the keyboard. Not taking the focus keeps Space for playing.
+      const element = h("button", { tabindex: "-1", onclick: () => pick(i), onmousedown: (event) => event.preventDefault() });
+      element.style.left = `${chord.start * SECOND}rem`;
+      element.style.width = `${(end - chord.start) * SECOND}rem`;
+      return { chord, end, element };
+    });
+    line.replaceChildren(...boxes.map((box) => box.element));
+    current = -1;
+    drawNames();
+    drawBeats();
+    drawLoop();
+    drawPicked();
+  }
+  update();
+
   return {
     element: h("div", { class: "chords", role: "group", "aria-label": "Chords" }, line),
-    // Name the chords as they sound after a key change.
-    transpose(semitones) {
-      for (const { chord, element } of boxes) {
-        const [root, kind] = chordName(up(key, semitones), up(chord, semitones));
-        element.replaceChildren(root, h("small", {}, kind));
-        element.setAttribute("aria-label", `${chord.kind === "none" ? "No chord" : root + kind} at ${clock(chord.start)}`);
-      }
-    },
-    beats(grid) {
-      for (const { chord, end, element } of boxes) {
-        const beats = beatsWithin(grid, chord.start, end);
-        element.style.setProperty("--first", `${(beats?.first ?? 0) * SECOND}rem`);
-        element.style.setProperty("--beat", `${(beats?.period ?? end - chord.start) * SECOND}rem`);
-      }
-    },
-    // Show which chords are left out while a loop repeats.
-    loop(loop) {
-      for (const { chord, end, element } of boxes) element.classList.toggle("outside", Boolean(loop) && (end <= loop.start + 0.05 || chord.start >= loop.end - 0.05));
-    },
+    update, // after job.key or job.chords changed
+    transpose: (by) => ((semitones = by), drawNames()),
+    beats: (beats) => ((grid = beats), drawBeats()),
+    loop: (span) => ((loop = span), drawLoop()),
+    pick: (index) => ((picked = index), drawPicked()),
     draw(position) {
       line.style.transform = `translateX(${-position * SECOND}rem)`;
-      const now = chordAt(chords, position + 0.02);
+      const now = chordAt(job.chords, position + 0.02);
       if (now === current) return;
       boxes[current]?.element.classList.remove("now");
       boxes[now]?.element.classList.add("now");

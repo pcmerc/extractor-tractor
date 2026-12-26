@@ -96,6 +96,8 @@ type Song struct {
 	Key     *music.Key // nil when unknown
 	Chords  []music.Chord
 	Stems   []Stem
+	// Corrected means that the player changed the key or some chords by hand.
+	Corrected bool
 }
 
 // Stem is one separated instrument and how present it is.
@@ -160,6 +162,7 @@ Help the player learn and practise their part of the song described below. Give 
 - looping a section between two points, and saving it under a name
 - a speed trainer, which starts the loop slowly and speeds it up after every few repeats
 - a count-in and a metronome that follow the song's beats
+- the chords passing by, which the player can correct by hand, like the key
 - exporting the current mix as a backing track
 
 You cannot hear the recording and you know only the facts below. A program estimated the tempo, key and chords from the recording. The tempo may be half or double the real one, the key may be a related one, and some chords will be wrong or missing, so when you build on them, tell the player to check them by ear, and believe the player if they hear something else. Do not state tabs, lyrics or structure as fact unless the player told you, nor chords that are not listed below; if you know a famous song by that title you may offer what you remember, marked as something to check by ear. Do not reproduce lyrics or full transcriptions.
@@ -229,7 +232,12 @@ func writeChords(b *strings.Builder, song Song, practice Practice) {
 		first := min(max(0, at(practice.Position)-maxChords/4), len(chords)-maxChords)
 		chords, which = chords[first:first+maxChords], "around the current position"
 	}
-	fmt.Fprintf(b, "- Estimated key: %s\n- Estimated chords (%s), each with the time at which it starts:", key, which)
+	estimated := "Estimated"
+	if song.Corrected {
+		b.WriteString("- The player has corrected the key or some of the chords by hand. The rest are still estimates.\n")
+		estimated = "Partly corrected"
+	}
+	fmt.Fprintf(b, "- %s key: %s\n- %[1]s chords (%[3]s), each with the time at which it starts:", estimated, key, which)
 	for i, chord := range chords {
 		if i > 0 {
 			b.WriteByte(',')

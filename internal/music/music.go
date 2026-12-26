@@ -20,7 +20,7 @@ type Chord struct {
 	Kind  string  `json:"kind"`
 }
 
-// Kinds of chords.
+// Kinds of chords. The engine finds the first five; people can choose more.
 const (
 	Maj    = "maj"
 	Min    = "min"
@@ -30,7 +30,11 @@ const (
 	Silent = "none" // nobody plays
 )
 
-var suffixes = map[string]string{Maj: "", Min: "m", Seven: "7", Min7: "m7", Maj7: "maj7"}
+var suffixes = map[string]string{
+	Maj: "", Min: "m", Seven: "7", Min7: "m7", Maj7: "maj7",
+	"5": "5", "6": "6", "min6": "m6", "9": "9", "add9": "add9", "sus2": "sus2", "sus4": "sus4",
+	"dim": "dim", "dim7": "dim7", "min7b5": "m7♭5", "aug": "aug",
+}
 
 // Valid reports whether the key exists.
 func (k Key) Valid() bool { return k.Root >= 0 && k.Root < 12 }
