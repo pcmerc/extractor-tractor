@@ -18,6 +18,7 @@
   --guitar: #2a6cab;
   --piano: #8246a8;
   --other: #63716a;
+  --you: #b02c66;
   --controls: 15rem;
   --round: 8px;
 }
@@ -38,6 +39,7 @@
     --guitar: #63a9ea;
     --piano: #c088e6;
     --other: #94a59c;
+    --you: #f183b1;
   }
 }
 
@@ -106,6 +108,7 @@ dialog::backdrop { background: rgb(0 0 0 / .5); }
 [data-stem=guitar] { --stem: var(--guitar); }
 [data-stem=piano] { --stem: var(--piano); }
 [data-stem=other] { --stem: var(--other); }
+[data-stem=you] { --stem: var(--you); }
 
 /* Welcome */
 .welcome { display: grid; gap: 2.5rem clamp(2rem, 6vw, 5rem); grid-template-columns: minmax(0, 1fr) 24rem; align-items: center; padding-top: clamp(0rem, 5vh, 4rem); }
@@ -164,6 +167,7 @@ dialog::backdrop { background: rgb(0 0 0 / .5); }
 .control input[type=number] { width: 5.5rem; }
 .control input[type=number].short { width: 4rem; padding-inline: .5rem; }
 .control input[type=range].short { width: 6rem; }
+.control select { max-width: 17rem; text-overflow: ellipsis; }
 .section { font-weight: 400; border-radius: 99px; max-width: 16rem; overflow: hidden; }
 .loop-text { color: var(--soft); padding-left: .3rem; font-variant-numeric: tabular-nums; }
 
@@ -178,6 +182,16 @@ dialog::backdrop { background: rgb(0 0 0 / .5); }
 .chords small { font-size: 1.05rem; color: inherit; }
 .chord-editor { display: flex; flex-wrap: wrap; align-items: end; gap: .9rem 2rem; padding: 1rem; margin-top: .4rem; background: var(--surface); border: 1px solid var(--line); border-radius: var(--round); }
 .chord-editor strong { min-width: 7.5rem; text-align: center; font-variant-numeric: tabular-nums; }
+
+.recorder { display: flex; flex-wrap: wrap; align-items: end; gap: .9rem 2rem; }
+.recorder small { flex-basis: 100%; margin-top: -.5rem; }
+.record::before { content: ""; width: .8rem; height: .8rem; border-radius: 50%; background: var(--you); }
+.record[aria-pressed=true]::before { border-radius: 1px; background: currentColor; }
+.meter { width: 7rem; height: .7rem; border-radius: 99px; overflow: hidden; background: var(--sunk); border: 1px solid var(--line); }
+.meter::before { content: ""; display: block; height: 100%; background: var(--you); transform-origin: left; transform: scaleX(var(--level, 0)); }
+.meter.high::before { background: var(--bad); }
+/* While recording; the chords and the tracks stay easy to read. */
+.settings[inert], .recorder [inert], .take [inert] { opacity: .5; }
 
 .tracks { position: relative; border-top: 1px solid var(--line); }
 .lane { display: grid; grid-template-columns: var(--controls) minmax(0, 1fr); border-bottom: 1px solid var(--line); min-height: 5.25rem; }

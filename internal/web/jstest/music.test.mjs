@@ -19,6 +19,27 @@ test("names of keys and chords", () => {
   ]) assert.equal(got, want);
 });
 
+// The same examples as in internal/music/music_test.go.
+test("chords for an instrument", () => {
+  for (const [instrument, want] of Object.entries({ "": "A major F♯m", capo2: "G major Em", capo11: "B♭ major Gm", bb: "B major G♯m", eb: "F♯ major D♯m", f: "E major C♯m" })) {
+    const by = m.written(instrument);
+    const shown = m.up(key(9), by);
+    assert.equal(`${m.keyName(shown)} ${m.chordName(shown, m.up(chord(6, "min"), by)).join("")}`, want);
+    assert.ok(m.isInstrument(instrument));
+  }
+  for (const unknown of ["capo", "capo0", "capo12", "Bb", "toString", undefined, 2]) assert.equal(m.isInstrument(unknown), false);
+});
+
+test("the easiest capo", () => {
+  const easiest = (text, semitones = 0) => m.easiestCapo(song(text).map((one) => m.up(one, semitones)), 8);
+  assert.equal(easiest("0G 2D 4Em 6C"), ""); // open chords already
+  assert.equal(easiest("0G 2D 4Em 6C", 1), "capo1");
+  assert.equal(easiest("0G 2D 4Em 6C", 3), "capo3");
+  assert.equal(easiest("0G 2D 4Em 6C", -1), "capo4"); // shapes in D
+  assert.equal(easiest("0N"), "");
+  assert.equal(m.easiestCapo([], 8), "");
+});
+
 test("the chord at a time", () => {
   const chords = [chord(0, "maj", 0.5), chord(5, "maj", 2), chord(7, "maj", 4)];
   assert.deepEqual([0, 0.5, 1.9, 2, 100].map((time) => m.chordAt(chords, time)), [-1, 0, 0, 1, 2]);

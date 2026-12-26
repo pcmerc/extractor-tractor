@@ -176,3 +176,63 @@ export function wav(left, right, sampleRate) {
   }
   return parts;
 }
+
+// --- Recordings of the player
+
+// Puts pieces {frame, samples} of a recording together, from frame `from` on.
+export function joinPieces(pieces, from, length) {
+  const joined = new Float32Array(length);
+  for (const { frame, samples } of pieces) {
+    const at = frame - from;
+    if (at >= length || at + samples.length <= 0) continue;
+    joined.set(samples.subarray(Math.max(0, -at), length - at), Math.max(0, at));
+  }
+  return joined;
+}
+
+// Makes a recording as loud as the band and half as large. `peak` is its highest
+// sample before that.
+export function levelTake(samples) {
+  let peak = 0;
+  for (const sample of samples) peak = Math.max(peak, Math.abs(sample));
+  const gain = peak ? (0.8 / peak) * 32767 : 0;
+  const levelled = new Int16Array(samples.length);
+  for (let i = 0; i < samples.length; i++) levelled[i] = Math.round(samples[i] * gain);
+  return { peak, samples: levelled };
+}
+
+// A short sound that is easy to find in a recording: a sweep from low to high.
+export function chirp(sampleRate) {
+  const length = Math.round(sampleRate * 0.04);
+  return Float32Array.from({ length }, (_, i) => {
+    const time = i / sampleRate;
+    return 0.7 * Math.sin(Math.PI * (i / length)) ** 2 * Math.sin(2 * Math.PI * (800 * time + (4200 / 0.08) * time * time));
+  });
+}
+
+// How many samples after `from` a sound starts in a recording, at most `reach`,
+// and how much it is like the sound there, from 0 to 1.
+export function findSound(recorded, sound, from, reach) {
+  let energy = 0;
+  for (const sample of sound) energy += sample * sample;
+  let around = 0; // the energy of the recording below the sound
+  for (let i = 0; i < sound.length; i++) around += (recorded[from + i] ?? 0) ** 2;
+  let best = { delay: 0, likeness: 0 };
+  for (let delay = 0; delay <= reach && from + delay + sound.length <= recorded.length; delay++) {
+    let match = 0;
+    for (let i = 0; i < sound.length; i++) match += recorded[from + delay + i] * sound[i];
+    const likeness = around > 1e-9 ? Math.abs(match) / Math.sqrt(around * energy) : 0;
+    if (likeness > best.likeness) best = { delay, likeness };
+    around += (recorded[from + delay + sound.length] ?? 0) ** 2 - recorded[from + delay] ** 2;
+  }
+  return best;
+}
+
+// The delay that most of several sounds agree on, in samples, or null. `starts`
+// are the places in the recording where they were played.
+export function commonDelay(recorded, sound, starts, reach, tolerance) {
+  const delays = starts.map((start) => findSound(recorded, sound, start, reach)).filter(({ likeness }) => likeness > 0.3).map(({ delay }) => delay).sort((a, b) => a - b);
+  const middle = delays[delays.length >> 1];
+  const close = delays.filter((delay) => Math.abs(delay - middle) <= tolerance);
+  return close.length > starts.length / 2 ? middle : null;
+}

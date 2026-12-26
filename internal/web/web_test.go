@@ -353,7 +353,7 @@ func TestPractice(t *testing.T) {
 		player := map[string]any{
 			"tracks": []any{map[string]any{"name": "guitar", "mute": true, "solo": false, "volume": 0.5}}, "rate": 0.75, "semitones": -2,
 			"loop": map[string]any{"start": 1, "end": 2.5}, "loopOn": true, "beats": 4, "bpm": 120, "tapped": nil, "metronome": true, "click": 0.7,
-			"trainer": map[string]any{"from": 0.7, "to": 1, "step": 0.05, "every": 2},
+			"trainer": map[string]any{"from": 0.7, "to": 1, "step": 0.05, "every": 2}, "instrument": "capo3",
 		}
 		maps.Copy(player, change)
 		return map[string]any{"player": player}
@@ -368,7 +368,7 @@ func TestPractice(t *testing.T) {
 		t.Fatalf("sections: %d %v", status, reply)
 	}
 	view := get(alice, path)
-	if view.Practice == nil || view.Practice.Player.Rate != 0.75 || !view.Practice.Player.Tracks[0].Mute || view.Practice.Player.Loop.End != 2.5 ||
+	if view.Practice == nil || view.Practice.Player.Rate != 0.75 || !view.Practice.Player.Tracks[0].Mute || view.Practice.Player.Loop.End != 2.5 || view.Practice.Player.Instrument != "capo3" ||
 		len(view.Practice.Sections) != 1 || view.Practice.Sections[0] != (section{"Solo", 1, 2}) {
 		t.Errorf("got %+v", view.Practice)
 	}
@@ -394,6 +394,8 @@ func TestPractice(t *testing.T) {
 		"loop on nothing": settings(map[string]any{"loop": nil}),
 		"tapped":          settings(map[string]any{"tapped": -1}),
 		"trainer":         settings(map[string]any{"trainer": map[string]any{"from": 0.7, "to": 1, "step": 0, "every": 2}}),
+		"own recording":   settings(map[string]any{"tracks": []any{map[string]any{"name": "you", "volume": 1}}}),
+		"instrument":      settings(map[string]any{"instrument": "<b>"}),
 		"unknown":         settings(map[string]any{"note": strings.Repeat("x", 1000)}),
 		"no name":         {"sections": []any{mark("\u202e", 1, 2)}},
 		"backwards":       {"sections": []any{mark("A", 2, 1)}},
@@ -651,6 +653,9 @@ func TestOtherSitesAndHosts(t *testing.T) {
 		t.Errorf("own page: got %d", status)
 	}
 	_, _, header := alice.send("GET", "/", nil, nil)
+	if policy := header.Get("Permissions-Policy"); !strings.Contains(policy, "microphone=(self)") || !strings.Contains(policy, "camera=()") {
+		t.Errorf("weak permissions policy: %q", policy)
+	}
 	if csp := header.Get("Content-Security-Policy"); !strings.Contains(csp, "default-src 'none'") || strings.Contains(csp, "unsafe-inline") {
 		t.Errorf("policy %q", csp)
 	}

@@ -4,6 +4,7 @@ import { canKeep, keepLabel, lifetime, toggleKeep } from "./keep.js";
 import { clock } from "./math.js";
 import { keyName } from "./music.js";
 import { songPage } from "./song.js";
+import { forgetTakes, tidyTakes } from "./takes.js";
 
 let session;
 let leave = () => {}; // cleans up the page being left
@@ -24,7 +25,9 @@ function drawBar() {
 
 async function signOut() {
   leave(); // saves what the player still has to save
+  leave = () => {};
   await api("POST", "/api/logout").catch(() => {});
+  await forgetTakes().catch(() => {}); // the server asks the browser for this too, but not all of them do it
   location.hash = "#/";
   location.reload();
 }
@@ -252,7 +255,10 @@ function library() {
       // Putting a row back in its place would take the focus from its buttons.
       if (next.length !== list.children.length || next.some((element, i) => element !== list.children[i])) list.replaceChildren(...next);
       if (jobs.some((job) => job.state === "running" || job.state === "queued")) delay = 1500;
-      else delay = 0; // nothing will change by itself
+      else {
+        delay = 0; // nothing will change by itself
+        tidyTakes(jobs.map((job) => job.id)).catch(console.warn);
+      }
     } catch (error) {
       if (error.status === 401) return start();
     }
@@ -296,6 +302,7 @@ function account() {
         run: async (data) => {
           if (!(await confirmDialog("Delete your account?", "Your account and all your songs will be gone. This can't be undone.", "Delete account"))) return;
           await api("POST", "/api/account/delete", data);
+          await forgetTakes().catch(() => {});
           location.hash = "#/";
           location.reload();
         },

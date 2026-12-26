@@ -13,7 +13,7 @@ const hold = 60000; // bytes that a browser sends even when the page is being cl
 // change, `pick` with the chord that is being corrected, or -1, and `position`
 // returns the time at which the player is.
 export function chordEditor(job, base, { changed, pick, go, position }) {
-  let semitones = 0;
+  let semitones = 0; // from the chords of the song to what the page shows
   let grid = [];
   let selected = -1;
   let history = [];
@@ -137,8 +137,8 @@ export function chordEditor(job, base, { changed, pick, go, position }) {
   const quick = h("div", { class: "row", role: "group", "aria-label": "Chords of this song" });
   const root = h("select", { "aria-label": "Note" });
   const kind = h("select", { "aria-label": "Type", onchange: () => (root.disabled = kind.value === "none") }, ...kinds.map((one) => h("option", { value: one }, label(one))));
-  const heard = (thing) => up(thing, semitones);
-  const name = (chord) => (chord.kind === "none" ? "No chord" : chordName(heard(job.key), heard(chord)).join(""));
+  const shown = (thing) => up(thing, semitones);
+  const name = (chord) => (chord.kind === "none" ? "No chord" : chordName(shown(job.key), shown(chord)).join(""));
   const everywhere = h("input", { type: "checkbox" });
   const everywhereText = h("span", {});
   const everywhereLabel = h("label", { class: "check" }, everywhere, everywhereText);
@@ -146,7 +146,7 @@ export function chordEditor(job, base, { changed, pick, go, position }) {
   const later = h("button", { onclick: () => move(1) }, "A beat later");
   const splitButton = h("button", { title: "At the current position, or else in the middle", onclick: split }, "Split in two");
   const removeButton = h("button", { title: "The chord before it goes on", onclick: () => apply({ chords: removeChord(job.chords, selected) }) }, "Remove");
-  const key = h("select", { "aria-label": "Key of the song", onchange: () => {
+  const key = h("select", { "aria-label": "Key of these chords", onchange: () => {
     const [value, minor] = key.value.split(" ");
     apply({ key: up({ root: Number(value), minor: minor === "minor" }, -semitones) });
   } });
@@ -156,15 +156,14 @@ export function chordEditor(job, base, { changed, pick, go, position }) {
   function draw() {
     if (element.hidden) return;
     const chord = job.chords[selected];
-    const shown = heard(chord);
-    const sounding = heard(job.key);
+    const inKey = shown(job.key);
     before.disabled = selected < 1;
     after.disabled = selected >= job.chords.length - 1;
     title.textContent = `${name(chord)} at ${clock(chord.start)}`;
     const others = usualChords(job.chords, job.seconds).filter((one) => !sameChord(one, chord)).slice(0, QUICK);
     quick.replaceChildren(...others.map((one) => h("button", { onclick: () => rename(one) }, name(one))));
-    root.replaceChildren(...Array.from({ length: 12 }, (_, i) => h("option", { value: String(i) }, note(sounding, i))));
-    root.value = String(shown.root);
+    root.replaceChildren(...Array.from({ length: 12 }, (_, i) => h("option", { value: String(i) }, note(inKey, i))));
+    root.value = String(shown(chord).root);
     root.disabled = chord.kind === "none";
     kind.value = chord.kind;
     const same = job.chords.filter((one) => sameChord(one, chord)).length;
@@ -176,7 +175,7 @@ export function chordEditor(job, base, { changed, pick, go, position }) {
     removeButton.disabled = job.chords.length < 2;
     key.replaceChildren(...[false, true].map((minor) => h("optgroup", { label: minor ? "Minor" : "Major" },
       ...Array.from({ length: 12 }, (_, i) => h("option", { value: `${i} ${minor ? "minor" : "major"}` }, keyName({ root: i, minor }))))));
-    key.value = `${sounding.root} ${sounding.minor ? "minor" : "major"}`;
+    key.value = `${inKey.root} ${inKey.minor ? "minor" : "major"}`;
     undoButton.disabled = !history.length;
     resetButton.disabled = saving || !job.corrected;
   }
@@ -188,7 +187,7 @@ export function chordEditor(job, base, { changed, pick, go, position }) {
     row("Click a chord above to correct it", before, title, after),
     row("Change it to", quick, root, kind, h("button", { onclick: () => rename({ root: up({ root: Number(root.value) }, -semitones).root, kind: kind.value }) }, "Change"), everywhereLabel),
     row("Move it", earlier, later, splitButton, removeButton),
-    row("The song is in", key),
+    row("Key of these chords", key),
     h("div", { class: "row" }, undoButton, resetButton, state, retry));
 
   return {

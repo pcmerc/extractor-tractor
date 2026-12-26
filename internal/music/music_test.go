@@ -23,10 +23,32 @@ func TestNames(t *testing.T) {
 }
 
 func TestSheet(t *testing.T) {
-	got := Sheet(Key{9, true}, []Chord{{0, 9, Min}, {7.25, 5, Maj}, {125.5, 0, Silent}})
-	want := "Key: A minor\nKey and chords are estimates. Check them by ear.\n\n  0:00.0  Am\n  0:07.2  F\n  2:05.5  –\n"
-	if got != want {
-		t.Errorf("got %q, want %q", got, want)
+	chords := []Chord{{0, 9, Min}, {7.25, 5, Maj}, {125.5, 0, Silent}}
+	for instrument, want := range map[Instrument]string{
+		"":      "Key: A minor\nKey and chords are estimates. Check them by ear.\n\n  0:00.0  Am\n  0:07.2  F\n  2:05.5  –\n",
+		"capo5": "Key: E minor\nWritten for a guitar with a capo on fret 5. The song sounds in A minor.\nKey and chords are estimates. Check them by ear.\n\n  0:00.0  Em\n  0:07.2  C\n  2:05.5  –\n",
+	} {
+		if got := Sheet(Key{9, true}, chords, instrument); got != want {
+			t.Errorf("%s: got %q, want %q", instrument, got, want)
+		}
+	}
+}
+
+// The same examples as in internal/web/jstest/music.test.mjs.
+func TestInstruments(t *testing.T) {
+	a, fsharp := Key{9, false}, Chord{0, 6, Min}
+	for instrument, want := range map[Instrument]string{
+		"": "A major F♯m", "capo2": "G major Em", "capo11": "B♭ major Gm", "bb": "B major G♯m", "eb": "F♯ major D♯m", "f": "E major C♯m",
+	} {
+		written := instrument.Written()
+		if got := fmt.Sprint(a.Up(written), " ", a.Up(written).Name(fsharp.Up(written))); got != want || !instrument.Valid() {
+			t.Errorf("%s: got %q, want %q", instrument, got, want)
+		}
+	}
+	for _, unknown := range []Instrument{"capo", "capo0", "capo12", "capo-1", "capo+1", "capo01", "Bb", "2", "<b>"} {
+		if unknown.Valid() || unknown.Written() != 0 {
+			t.Errorf("%q was accepted", unknown)
+		}
 	}
 }
 

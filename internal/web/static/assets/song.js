@@ -3,17 +3,18 @@ import { Player } from "./audio.js";
 import { chordEditor } from "./chord-editor.js";
 import { chordStrip } from "./chords.js";
 import { coachPanel } from "./coach.js";
-import { api, askDialog, h, notify } from "./dom.js";
+import { api, askDialog, h, notify, saveFile } from "./dom.js";
 import { canKeep, keepLabel, lifetime, toggleKeep } from "./keep.js";
 import { beatGrid, clamp, clock, peaks, tapTempo, wav } from "./math.js";
-import { Memory } from "./memory.js";
-import { keyName, up } from "./music.js";
+import { Memory, rememberInstrument, usualInstrument } from "./memory.js";
+import { capos, easiestCapo, isInstrument, keyName, up, written } from "./music.js";
 import { shareDialog } from "./share.js";
+import { takePanel } from "./take-panel.js";
 
 const FAINT = -35; // quieter than this against the mix: probably not in the song
 const BINS = 700;
 
-const names = { vocals: "Vocals", drums: "Drums", bass: "Bass", guitar: "Guitar", piano: "Piano", other: "Everything else" };
+const names = { vocals: "Vocals", drums: "Drums", bass: "Bass", guitar: "Guitar", piano: "Piano", other: "Everything else", you: "You" };
 
 const percent = (rate) => `${Math.round(rate * 100)}%`;
 const number = (value, low, high, fallback) => (Number.isFinite(value) ? clamp(value, low, high) : fallback);
@@ -46,20 +47,25 @@ export async function songPage(base, session, { own }) {
       step: number(saved.trainer?.step, 0.01, 0.5, 0.05),
       every: Math.round(number(saved.trainer?.every, 1, 20, 2)),
     },
+    instrument: [saved.instrument, usualInstrument()].find(isInstrument) ?? "",
   };
   // Show tracks in the model's order, which puts the usual lead parts first.
   const order = session.models.find((model) => model.id === job.model)?.stems ?? [];
   state.tracks.sort((a, b) => order.indexOf(a.name) - order.indexOf(b.name));
+  // Recordings of the player get a track of their own, which only this page knows.
+  const stems = [...state.tracks];
+  const you = { name: "you", faint: false, mute: false, solo: false, volume: 1 };
+  state.tracks.push(you);
 
   const player = new Player(job.seconds, state);
   const cancel = new AbortController();
   let ready = false; // opening a song changes nothing worth saving
   function save() {
     if (!ready) return;
-    const { rate, semitones, loop, loopOn, beats, bpm, tapped, metronome, click, trainer: { from, to, step, every } } = state;
+    const { rate, semitones, loop, loopOn, beats, bpm, tapped, metronome, click, trainer: { from, to, step, every }, instrument } = state;
     memory.savePlayer({
-      tracks: state.tracks.map(({ name, mute, solo, volume }) => ({ name, mute, solo, volume })),
-      rate, semitones, loop, loopOn, beats, bpm, tapped, metronome, click, trainer: { from, to, step, every },
+      tracks: stems.map(({ name, mute, solo, volume }) => ({ name, mute, solo, volume })),
+      rate, semitones, loop, loopOn, beats, bpm, tapped, metronome, click, trainer: { from, to, step, every }, instrument,
     });
   }
 
@@ -71,6 +77,7 @@ export async function songPage(base, session, { own }) {
     oninput: () => go(Number(seek.value)) });
 
   async function toggle() {
+    if (takes.busy) return takes.toggle();
     if (player.playing) player.pause();
     else {
       try {
@@ -100,6 +107,7 @@ export async function songPage(base, session, { own }) {
   function drawHarmony() {
     chords.update();
     drawKey();
+    drawChords();
     draw();
   }
 
@@ -118,8 +126,7 @@ export async function songPage(base, session, { own }) {
     state.semitones = clamp(state.semitones, -12, 12);
     drawSpeed();
     drawKey();
-    chords?.transpose(state.semitones);
-    editor?.transpose(state.semitones);
+    drawChords();
     save();
     player.applyPitch();
   }
@@ -128,6 +135,30 @@ export async function songPage(base, session, { own }) {
     if (job.key) keyValue.textContent = keyName(up(job.key, state.semitones)) + (steps ? ` (${steps})` : "");
     else keyValue.textContent = steps || "Original";
     chordsTitle.textContent = job.corrected ? "Chords, estimated and then corrected by hand" : "Chords, estimated from the recording. Check them by ear.";
+  }
+
+  // --- Chords for an instrument
+
+  const instrumentNames = { bb: "B♭ trumpet, clarinet, tenor sax", eb: "E♭ alto or baritone sax", f: "French horn (F)" };
+  const option = (value) => h("option", { value });
+  const instrument = job.key && h("select", { "aria-label": "Show the chords for", onchange: () => {
+    state.instrument = instrument.value;
+    rememberInstrument(state.instrument);
+    drawChords();
+    save();
+  } }, option(""), h("optgroup", { label: "Guitar with a capo" }, ...capos.map(option)), h("optgroup", { label: "Written for" }, ...Object.keys(instrumentNames).map(option)));
+  function drawChords() {
+    if (!chords) return;
+    const by = state.semitones + written(state.instrument);
+    chords.transpose(by);
+    editor?.transpose(by);
+    const easiest = easiestCapo(job.chords.map((chord) => up(chord, state.semitones)), job.seconds);
+    for (const one of instrument.options) {
+      const name = !one.value ? "As they sound" : instrumentNames[one.value] ?? `Capo ${capos.indexOf(one.value) + 1}`;
+      const key = keyName(up(job.key, state.semitones + written(one.value)));
+      one.textContent = one.value ? `${name}: ${key}${one.value === easiest ? " (easiest)" : ""}` : name;
+    }
+    instrument.value = state.instrument;
   }
 
   // --- Tempo, count-in and metronome
@@ -347,6 +378,7 @@ export async function songPage(base, session, { own }) {
   // visible and tracks can still be compared.
   let loudest = 0.05;
   function drawWave(lane) {
+    const top = lane === lanes.at(-1) ? Math.max(...(lane.data ?? [1])) : loudest;
     const box = lane.canvas.getBoundingClientRect();
     if (!lane.data || !box.width) return;
     const scale = devicePixelRatio || 1;
@@ -359,10 +391,33 @@ export async function songPage(base, session, { own }) {
     for (let x = 0; x < lane.canvas.width; x += step) {
       const from = Math.floor((x / lane.canvas.width) * lane.data.length);
       const to = Math.max(from + 1, Math.floor(((x + step) / lane.canvas.width) * lane.data.length));
-      const height = Math.max(scale, (Math.max(...lane.data.subarray(from, to)) / loudest) * middle * 0.88);
+      const height = Math.max(scale, (Math.max(...lane.data.subarray(from, to)) / top) * middle * 0.88);
       context.fillRect(x, middle - height, 2 * scale, height * 2);
     }
   }
+
+  // --- Recording oneself
+
+  const takes = takePanel({
+    job, own, state, player, draw: () => draw(), bins: BINS,
+    // What would move the song under the recording has to wait.
+    lock(on) {
+      for (const element of locked) element.inert = on;
+      if (on) you.solo = false; // or the band would be silent
+      drawLanes();
+    },
+    choose(data) {
+      const lane = lanes.at(-1);
+      lane.data = data;
+      lane.element.hidden = !data;
+      if (!data) you.mute = you.solo = false;
+      drawLanes();
+      player.applyVolumes();
+      drawWave(lane);
+    },
+  });
+  lanes.at(-1).element.hidden = true;
+  lanes.at(-1).message.remove();
 
   // A click moves the playhead; a drag marks a section to loop.
   const surface = h("div", { class: "surface" }, region, playhead);
@@ -404,14 +459,12 @@ export async function songPage(base, session, { own }) {
   const exportButton = h("button", { onclick: exportMix }, "Save this mix");
   const exportLoop = h("input", { type: "checkbox" });
   async function exportMix() {
-    if (state.tracks.every((track, i) => !player.buffers[i] || track.mute)) return notify("Every track is muted, so there is nothing to save.", true);
+    if (state.tracks.every((track, i) => track.mute || !(track === you ? player.take : player.buffers[i]))) return notify("Every track is muted, so there is nothing to save.", true);
     exportButton.disabled = true;
     exportButton.textContent = "Mixing…";
     try {
       const [left, right] = await player.render({ loopOnly: exportLoop.checked, count: true });
-      const url = URL.createObjectURL(new Blob(wav(left, right, 44100), { type: "audio/wav" }));
-      h("a", { href: url, download: `${job.title.replace(/[\\/:*?"<>|]/g, "_")} - practice mix.wav` }).click();
-      setTimeout(() => URL.revokeObjectURL(url), 60000);
+      saveFile(new Blob(wav(left, right, 44100), { type: "audio/wav" }), `${job.title} - practice mix.wav`);
     } catch (error) {
       console.error(error);
       notify("The mix couldn't be made. A shorter section may work.", true);
@@ -430,6 +483,9 @@ export async function songPage(base, session, { own }) {
     const digit = /^Digit([1-9])$/.exec(event.code)?.[1];
     const onSlider = event.target.matches("input[type=range]");
     if (event.key === " " && !event.target.closest("button, a, summary, input[type=checkbox]")) toggle();
+    else if (event.key.toLowerCase() === "r") takes.toggle();
+    else if (digit && lanes[digit - 1] && !lanes[digit - 1].element.hidden) flip(digit - 1, event.shiftKey ? "solo" : "mute");
+    else if (takes.busy) return;
     else if (event.key === "ArrowLeft" && !onSlider) go(player.position - 5);
     else if (event.key === "ArrowRight" && !onSlider) go(player.position + 5);
     else if (event.key === "[") markStart();
@@ -437,7 +493,6 @@ export async function songPage(base, session, { own }) {
     else if (event.key.toLowerCase() === "l" && state.loop) setLoop(state.loop, !state.loopOn);
     else if (event.key.toLowerCase() === "t") return tap();
     else if (event.key.toLowerCase() === "m") setMetronome(!state.metronome);
-    else if (digit && lanes[digit - 1]) flip(digit - 1, event.shiftKey ? "solo" : "mute");
     else return;
     event.preventDefault();
   }
@@ -448,7 +503,7 @@ export async function songPage(base, session, { own }) {
   function draw() {
     cancelAnimationFrame(frame);
     const position = player.position;
-    if (player.playing && !player.activeLoop && position >= job.seconds) {
+    if (player.playing && !takes.busy && !player.activeLoop && position >= job.seconds) {
       player.pause();
       player.offset = 0;
       return draw();
@@ -476,7 +531,7 @@ export async function songPage(base, session, { own }) {
 
   // Two at a time: decoding everything at once needs a lot of memory.
   async function loadAll() {
-    const queue = state.tracks.map((track, i) => i).filter((i) => !state.tracks[i].faint);
+    const queue = stems.map((track, i) => i).filter((i) => !stems[i].faint);
     const loadOne = async (i) => {
       try {
         const buffer = await player.load(i, `${base}/stems/${state.tracks[i].name}.mp3`, cancel.signal);
@@ -498,6 +553,7 @@ export async function songPage(base, session, { own }) {
       while (queue.length) await loadOne(queue.shift());
     }));
     playButton.disabled = false;
+    if (!cancel.signal.aborted) takes.ready();
   }
 
   document.addEventListener("keydown", onKey);
@@ -526,6 +582,23 @@ export async function songPage(base, session, { own }) {
   };
   drawKeep();
 
+  const chordsControl = chords && h("div", { class: "control" }, h("div", { class: "row between" }, chordsTitle, correct), chords.element, editor?.element);
+  const settings = h("div", { class: "settings" },
+    control("Speed", speed, speedValue),
+    control("Key", h("button", { "aria-label": "Key down", onclick: () => setPitch({ semitones: state.semitones - 1 }) }, "−"), keyValue,
+      h("button", { "aria-label": "Key up", onclick: () => setPitch({ semitones: state.semitones + 1 }) }, "+")),
+    chords && control("Show the chords for", instrument),
+    control("Count-in", count),
+    control("Metronome", metronome, clickVolume),
+    control("Tempo", tempo, h("button", { title: "Half the tempo", onclick: () => setTempo(state.bpm / 2) }, "½"),
+      h("button", { title: "Double the tempo", onclick: () => setTempo(state.bpm * 2) }, "×2"), h("button", { title: "Tap along (T)", onclick: tap }, "Tap")),
+    control("Repeat", loopButton, h("button", { title: "Start the loop here ([)", onclick: markStart }, "Start"), h("button", { title: "End the loop here (])", onclick: markEnd }, "End"), loopText),
+    control("Sections", sectionList),
+    control("Speed trainer", trainerButton, "from", trainerFields.from, "% to", trainerFields.to, "%, adding", trainerFields.step, "% every", trainerFields.every, "times", trainerText));
+  const saving = h("div", {}, exportButton, h("label", { class: "check" }, exportLoop, h("span", {}, "Only the loop")),
+    h("small", {}, "A WAV with your volumes, speed, key, count-in and metronome, and the take that you chose"));
+  const locked = [seek, chordsControl, settings, surface, saving].filter(Boolean);
+
   const elements = [
     session.user && h("a", { class: "back", href: "#/" }, "Your songs"),
     h("div", { class: "title-row" }, h("h1", { class: "song-title" }, job.title),
@@ -533,32 +606,20 @@ export async function songPage(base, session, { own }) {
         : h("span", { class: "shared-note" }, "Shared with you")),
     h("section", { class: "deck", "aria-label": "Player" },
       h("div", { class: "transport" }, playButton, h("div", { class: "where" }, time, seek)),
-      chords && h("div", { class: "control" }, h("div", { class: "row between" }, chordsTitle, correct), chords.element, editor?.element),
-      h("div", { class: "settings" },
-        control("Speed", speed, speedValue),
-        control("Key", h("button", { "aria-label": "Key down", onclick: () => setPitch({ semitones: state.semitones - 1 }) }, "−"), keyValue,
-          h("button", { "aria-label": "Key up", onclick: () => setPitch({ semitones: state.semitones + 1 }) }, "+")),
-        control("Count-in", count),
-        control("Metronome", metronome, clickVolume),
-        control("Tempo", tempo, h("button", { title: "Half the tempo", onclick: () => setTempo(state.bpm / 2) }, "½"),
-          h("button", { title: "Double the tempo", onclick: () => setTempo(state.bpm * 2) }, "×2"), h("button", { title: "Tap along (T)", onclick: tap }, "Tap")),
-        control("Repeat", loopButton, h("button", { title: "Start the loop here ([)", onclick: markStart }, "Start"), h("button", { title: "End the loop here (])", onclick: markEnd }, "End"), loopText),
-        control("Sections", sectionList),
-        control("Speed trainer", trainerButton, "from", trainerFields.from, "% to", trainerFields.to, "%, adding", trainerFields.step, "% every", trainerFields.every, "times", trainerText))),
+      chordsControl, settings, takes.element),
     tracks,
     h("section", { class: "take" },
-      h("div", {}, exportButton, h("label", { class: "check" }, exportLoop, h("span", {}, "Only the loop")),
-        h("small", {}, "A WAV with your volumes, speed, key, count-in and metronome")),
+      saving,
       h("div", {}, h("a", { class: "button", href: `${base}/archive`, download: "" }, "Download all tracks"),
-        h("details", {}, h("summary", {}, "Single tracks"), h("ul", {}, ...state.tracks.map((track) => h("li", {}, names[track.name] ?? track.name, " ",
+        h("details", {}, h("summary", {}, "Single tracks"), h("ul", {}, ...stems.map((track) => h("li", {}, names[track.name] ?? track.name, " ",
           h("a", { href: `${base}/stems/${track.name}.flac?download`, download: "" }, "FLAC"), " ", h("a", { href: `${base}/stems/${track.name}.mp3?download`, download: "" }, "MP3"))))))),
     own && session.coach && coachPanel(`${base}/coach`, session.coach, Boolean(chords), () => ({
       speed: state.rate, semitones: state.semitones, position: player.position,
       loop_start: state.loopOn ? state.loop.start : 0, loop_end: state.loopOn ? state.loop.end : 0,
-      muted: state.tracks.filter((track) => track.mute).map((track) => track.name),
+      muted: stems.filter((track) => track.mute).map((track) => track.name), instrument: state.instrument,
     })),
     h("p", { class: "fine keys" }, h("kbd", {}, "Space"), " play  ", h("kbd", {}, "←"), " ", h("kbd", {}, "→"), " 5 seconds  ", h("kbd", {}, "["), " ", h("kbd", {}, "]"), " loop start and end  ",
-      h("kbd", {}, "L"), " loop  ", h("kbd", {}, "T"), " tap the tempo  ", h("kbd", {}, "M"), " metronome  ", h("kbd", {}, `1–${lanes.length}`), " mute  ", h("kbd", {}, "Shift"), " solo"),
+      h("kbd", {}, "L"), " loop  ", h("kbd", {}, "T"), " tap the tempo  ", h("kbd", {}, "M"), " metronome  ", h("kbd", {}, "R"), " record  ", h("kbd", {}, `1–${stems.length}`), " mute  ", h("kbd", {}, "Shift"), " solo"),
   ].filter(Boolean);
 
   function close() {
@@ -566,6 +627,7 @@ export async function songPage(base, session, { own }) {
     cancelAnimationFrame(frame);
     memory.close();
     editor?.close();
+    takes.close();
     document.removeEventListener("keydown", onKey);
     document.removeEventListener("visibilitychange", onReturn);
     scheme.removeEventListener("change", recolor);

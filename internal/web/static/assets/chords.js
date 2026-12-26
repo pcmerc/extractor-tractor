@@ -16,7 +16,7 @@ export function chordStrip(job, pick) {
   let picked = -1;
   let current = -1;
 
-  // Name the chords as they sound after a key change.
+  // Names the chords after a key change, and for the instrument.
   function drawNames() {
     for (const { chord, element } of boxes) {
       const [root, kind] = chordName(up(job.key, semitones), up(chord, semitones));

@@ -116,6 +116,8 @@ type Practice struct {
 	LoopStart float64  `json:"loop_start"`
 	LoopEnd   float64  `json:"loop_end"`
 	Muted     []string `json:"muted"`
+	// Instrument is the one that the player sees the chords written for.
+	Instrument music.Instrument `json:"instrument"`
 }
 
 // Validate checks a conversation from a browser.
@@ -138,7 +140,7 @@ func Validate(song Song, practice Practice, messages []Message) error {
 	within := func(v, low, high float64) bool { return !math.IsNaN(v) && v >= low && v <= high }
 	if !within(practice.Speed, 0.1, 4) || practice.Semitones < -24 || practice.Semitones > 24 ||
 		!within(practice.Position, 0, 86400) || !within(practice.LoopStart, 0, 86400) || !within(practice.LoopEnd, 0, 86400) ||
-		len(practice.Muted) > len(song.Stems) {
+		len(practice.Muted) > len(song.Stems) || !practice.Instrument.Valid() {
 		return ErrInvalid
 	}
 	for _, name := range practice.Muted {
@@ -162,7 +164,7 @@ Help the player learn and practise their part of the song described below. Give 
 - looping a section between two points, and saving it under a name
 - a speed trainer, which starts the loop slowly and speeds it up after every few repeats
 - a count-in and a metronome that follow the song's beats
-- the chords passing by, which the player can correct by hand, like the key
+- the chords passing by, which the player can correct by hand, like the key, and can have written for a guitar with a capo or for an instrument in B♭, E♭ or F
 - exporting the current mix as a backing track
 
 You cannot hear the recording and you know only the facts below. A program estimated the tempo, key and chords from the recording. The tempo may be half or double the real one, the key may be a related one, and some chords will be wrong or missing, so when you build on them, tell the player to check them by ear, and believe the player if they hear something else. Do not state tabs, lyrics or structure as fact unless the player told you, nor chords that are not listed below; if you know a famous song by that title you may offer what you remember, marked as something to check by ear. Do not reproduce lyrics or full transcriptions.
@@ -211,10 +213,12 @@ func system(song Song, practice Practice) string {
 
 const maxChords = 200 // in one question
 
-// writeChords lists the chords as the player hears them now. In a loop these are
+// writeChords lists the chords as the player sees them now. In a loop these are
 // the ones in it, and in a very long song the ones nearby.
 func writeChords(b *strings.Builder, song Song, practice Practice) {
-	key, chords, which := song.Key.Up(practice.Semitones), song.Chords, "whole song"
+	written := practice.Instrument.Written()
+	shift := practice.Semitones + written
+	key, chords, which := song.Key.Up(shift), song.Chords, "whole song"
 	// The chord that is played at some time.
 	at := func(time float64) int {
 		i, _ := slices.BinarySearchFunc(chords, time, func(c music.Chord, t float64) int { return cmp.Compare(c.Start, t) })
@@ -242,7 +246,7 @@ func writeChords(b *strings.Builder, song Song, practice Practice) {
 		if i > 0 {
 			b.WriteByte(',')
 		}
-		name := key.Name(chord.Up(practice.Semitones))
+		name := key.Name(chord.Up(shift))
 		if chord.Kind == music.Silent {
 			name = "nothing"
 		}
@@ -250,7 +254,15 @@ func writeChords(b *strings.Builder, song Song, practice Practice) {
 	}
 	b.WriteByte('\n')
 	if practice.Semitones != 0 {
-		b.WriteString("  Key and chords are given as heard now, with the player's key change applied.\n")
+		b.WriteString("  The player's key change is applied to this key and these chords.\n")
+	}
+	if written != 0 {
+		direction := "lower"
+		if written < 0 {
+			direction = "higher"
+		}
+		fmt.Fprintf(b, "  They are written for %s, as the player sees them, and sound %d semitones %s, in %s.\n",
+			practice.Instrument, max(written, -written), direction, song.Key.Up(practice.Semitones))
 	}
 }
 
