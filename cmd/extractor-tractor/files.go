@@ -23,6 +23,7 @@ func cmdSeparate(ctx context.Context, args []string) error {
 	out := flags.String("o", ".", "`folder` to create the song folders in")
 	modelID := flags.String("model", catalog.Default, "one of "+strings.Join(catalog.IDs(), ", "))
 	formatName := flags.String("format", "flac", "flac, wav or mp3")
+	chordsFor := flags.String("chords-for", "", "write the chords for a guitar with a capo (capo1 to capo11) or an instrument in B♭, E♭ or F (bb, eb, f)")
 	force := flags.Bool("force", false, "replace tracks that exist already")
 	maxLength := flags.Duration("max-length", 30*time.Minute, "refuse longer recordings")
 	var backend backendOptions
@@ -43,6 +44,10 @@ func cmdSeparate(ctx context.Context, args []string) error {
 	if !ok {
 		return fmt.Errorf("unknown format %q: use flac, wav or mp3", *formatName)
 	}
+	instrument := music.Instrument(*chordsFor)
+	if !instrument.Valid() {
+		return fmt.Errorf("unknown instrument %q: use capo1 to capo11, bb, eb or f", *chordsFor)
+	}
 	separator, done, err := backend.open()
 	if err != nil {
 		return err
@@ -51,7 +56,7 @@ func cmdSeparate(ctx context.Context, args []string) error {
 
 	failed := 0
 	for _, file := range files {
-		if err := separateOne(ctx, separator, file, *out, *force, engine.Request{Input: file, Model: model, Formats: []media.Format{format}, MaxDuration: *maxLength}); err != nil {
+		if err := separateOne(ctx, separator, file, *out, *force, instrument, engine.Request{Input: file, Model: model, Formats: []media.Format{format}, MaxDuration: *maxLength}); err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
@@ -68,7 +73,7 @@ func cmdSeparate(ctx context.Context, args []string) error {
 // chordSheet is the file next to the tracks that lists the chords.
 const chordSheet = "chords.txt"
 
-func separateOne(ctx context.Context, separator engine.Backend, file, out string, force bool, req engine.Request) error {
+func separateOne(ctx context.Context, separator engine.Backend, file, out string, force bool, instrument music.Instrument, req engine.Request) error {
 	if info, err := os.Stat(file); err != nil {
 		return err
 	} else if !info.Mode().IsRegular() {
@@ -119,7 +124,7 @@ func separateOne(ctx context.Context, separator engine.Backend, file, out string
 			chords = "; kept the " + chordSheet + " that was there"
 		} else {
 			path := filepath.Join(partial, chordSheet)
-			if err := os.WriteFile(path, []byte(music.Sheet(*result.Key, result.Chords)), 0o644); err != nil {
+			if err := os.WriteFile(path, []byte(music.Sheet(*result.Key, result.Chords, instrument)), 0o644); err != nil {
 				return err
 			}
 			if err := os.Rename(path, sheet); err != nil {

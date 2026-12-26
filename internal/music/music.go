@@ -4,6 +4,7 @@ package music
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -68,12 +69,68 @@ func (k Key) Name(c Chord) string {
 	return k.note(c.Root) + suffixes[c.Kind]
 }
 
+// Instrument says how a player reads chords: "" as they sound, "capo1" to
+// "capo11" as shapes on a guitar with a capo on that fret, and "bb", "eb" or "f"
+// as written for an instrument in that key.
+type Instrument string
+
+const maxCapo = 11
+
+func (i Instrument) capo() int {
+	fret, found := strings.CutPrefix(string(i), "capo")
+	n, err := strconv.Atoi(fret)
+	if !found || err != nil || n < 1 || n > maxCapo || strconv.Itoa(n) != fret {
+		return 0
+	}
+	return n
+}
+
+// Valid reports whether the instrument is known.
+func (i Instrument) Valid() bool {
+	return i == "" || i == "bb" || i == "eb" || i == "f" || i.capo() > 0
+}
+
+// Written is how many semitones above the sound the player reads.
+// static/assets/music.js does the same.
+func (i Instrument) Written() int {
+	switch i {
+	case "bb":
+		return 2
+	case "eb":
+		return 9
+	case "f":
+		return 7
+	}
+	return -i.capo()
+}
+
+func (i Instrument) String() string {
+	switch i {
+	case "bb":
+		return "an instrument in B♭"
+	case "eb":
+		return "an instrument in E♭"
+	case "f":
+		return "an instrument in F"
+	}
+	if capo := i.capo(); capo > 0 {
+		return fmt.Sprintf("a guitar with a capo on fret %d", capo)
+	}
+	return "any instrument that reads what it sounds"
+}
+
 // Sheet lists the chords of a song with their times, as plain text.
-func Sheet(key Key, chords []Chord) string {
+func Sheet(key Key, chords []Chord, instrument Instrument) string {
+	written := instrument.Written()
+	shown := key.Up(written)
 	var b strings.Builder
-	fmt.Fprintf(&b, "Key: %s\nKey and chords are estimates. Check them by ear.\n\n", key)
+	fmt.Fprintf(&b, "Key: %s\n", shown)
+	if instrument != "" {
+		fmt.Fprintf(&b, "Written for %s. The song sounds in %s.\n", instrument, key)
+	}
+	b.WriteString("Key and chords are estimates. Check them by ear.\n\n")
 	for _, chord := range chords {
-		fmt.Fprintf(&b, "%3d:%04.1f  %s\n", int(chord.Start)/60, chord.Start-float64(int(chord.Start)/60*60), key.Name(chord))
+		fmt.Fprintf(&b, "%3d:%04.1f  %s\n", int(chord.Start)/60, chord.Start-float64(int(chord.Start)/60*60), shown.Name(chord.Up(written)))
 	}
 	return b.String()
 }

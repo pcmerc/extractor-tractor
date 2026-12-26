@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	"github.com/pcmerc/extractor-tractor/internal/httpx"
+	"github.com/pcmerc/extractor-tractor/internal/music"
 	"github.com/pcmerc/extractor-tractor/internal/store"
 )
 
@@ -34,6 +35,8 @@ type playerSettings struct {
 	Metronome bool            `json:"metronome"`
 	Click     float64         `json:"click"` // loudness of the clicks
 	Trainer   trainer         `json:"trainer"`
+	// Instrument is the one that the chords are written for.
+	Instrument music.Instrument `json:"instrument"`
 }
 
 type trackSettings struct {
@@ -78,7 +81,7 @@ func (p *playerSettings) check(job store.Job) error {
 		p.Beats >= 0 && p.Beats <= 8 && (p.BPM == 0 || between(p.BPM, 30, 300)) &&
 		(p.Tapped == nil || between(*p.Tapped, 0, job.Result.Seconds+0.1)) && between(p.Click, 0, 1) &&
 		between(p.Trainer.From, 0.5, 1.5) && between(p.Trainer.To, 0.5, 1.5) && between(p.Trainer.Step, 0.01, 0.5) &&
-		p.Trainer.Every >= 1 && p.Trainer.Every <= 20
+		p.Trainer.Every >= 1 && p.Trainer.Every <= 20 && p.Instrument.Valid()
 	for _, track := range p.Tracks {
 		known := false
 		for _, stem := range job.Result.Stems {

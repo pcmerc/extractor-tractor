@@ -32,6 +32,36 @@ export const keyName = (key) => `${note(key, key.root)} ${key.minor ? "minor" : 
 // The name of a chord in two parts, such as ["B♭", "m7"], or ["–", ""] when nobody plays.
 export const chordName = (key, chord) => (chord.kind === "none" ? ["–", ""] : [note(key, chord.root), suffixes[chord.kind] ?? ""]);
 
+// --- Chords for an instrument: "" as they sound, "capo1" to "capo11" as shapes on
+// a guitar with a capo on that fret, "bb", "eb" or "f" as written for an instrument
+// in that key.
+
+const transposing = { bb: 2, eb: 9, f: 7 };
+export const capos = Array.from({ length: 11 }, (_, i) => `capo${i + 1}`);
+export const isInstrument = (name) => name === "" || Object.hasOwn(transposing, name) || capos.includes(name);
+export const isTransposing = (name) => Object.hasOwn(transposing, name);
+
+// How many semitones above the sound the chords are written.
+export const written = (instrument) => transposing[instrument] ?? -(capos.indexOf(instrument) + 1);
+
+// The chords that are easy to play at the first frets of a guitar, by root.
+const open = {
+  maj: [0, 2, 4, 7, 9], min: [2, 4, 9], 7: [0, 2, 4, 7, 9, 11], min7: [2, 4, 9], maj7: [0, 2, 4, 5, 7, 9], sus2: [2, 9], sus4: [2, 4, 9],
+};
+
+const HIGHEST = 5; // fret for a capo; further up, a guitar sounds like a toy
+
+// The capo with which open chords are played for the longest time, or "" when
+// none is as good. The chords are {start, root, kind} as they sound.
+export function easiestCapo(chords, seconds) {
+  const times = ["", ...capos.slice(0, HIGHEST)].map((capo) => chords.reduce((sum, chord, i) =>
+    (open[chord.kind]?.includes(wrap(chord.root + written(capo))) ? sum + (chords[i + 1]?.start ?? seconds) - chord.start : sum), 0));
+  // A capo further up has to be worth it.
+  const enough = Math.max(...times) - 0.03 * seconds;
+  const best = times.findIndex((time) => time >= enough);
+  return best > 0 ? capos[best - 1] : "";
+}
+
 // The chord that is played at a time in the song, as an index, or -1 before the first.
 export function chordAt(chords, time) {
   let low = 0;

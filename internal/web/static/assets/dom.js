@@ -16,6 +16,13 @@ export function h(tag, props = {}, ...children) {
 
 export const $ = (id) => document.getElementById(id);
 
+// Offers something made in the page as a download.
+export function saveFile(blob, name) {
+  const url = URL.createObjectURL(blob);
+  h("a", { href: url, download: name.replace(/[\\/:*?"<>|]/g, "_") }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+
 let timer;
 export function notify(message, isError = false) {
   const box = $("notice");
@@ -69,7 +76,7 @@ export function askDialog(title, label, value, action) {
 }
 
 // Opens a small dialog and resolves to true when the user goes ahead.
-export function confirmDialog(title, text, action) {
+export function confirmDialog(title, text, action, style = "danger") {
   return new Promise((resolve) => {
     const dialog = h("dialog", { onclose: () => (resolve(dialog.returnValue === "yes"), dialog.remove()) },
       h("form", { method: "dialog" },
@@ -77,7 +84,7 @@ export function confirmDialog(title, text, action) {
         h("p", {}, text),
         h("div", { class: "actions" },
           h("button", { value: "no", class: "quiet" }, "Cancel"),
-          h("button", { value: "yes", class: "danger" }, action))));
+          h("button", { value: "yes", class: style }, action))));
     document.body.append(dialog);
     dialog.showModal();
   });

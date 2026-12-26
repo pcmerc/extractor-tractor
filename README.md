@@ -7,8 +7,9 @@ everything else, so that you can mute your own part and play along.
   for each track, 50 to 150% speed without changing pitch, key changes, named
   sections to loop, a speed trainer, a metronome that follows the band, and
   export of your own backing track.
-- **Key and chords**, found in the recording and shown while the song plays. You
-  can correct them by hand.
+- **Key and chords**, found in the recording and shown while the song plays, also
+  for a guitar with a capo or a trumpet. You can correct them by hand.
+- **Recording yourself** along with the band, to hear how it fits.
 - **Sharing**: a private link that lets your bandmates open a song in the player
   and download its tracks.
 - **Command line** for your own files.
@@ -163,12 +164,41 @@ Songs that were separated by version 0.2 or older have no beats and chords. The
 metronome then clicks evenly at their tempo, which can drift from the band;
 upload such a song again to change that.
 
+### Recording yourself
+
+*Record* plays the song and records your microphone or audio interface at the
+same time. It counts you in, starts at the current position, and stops at the end
+of the loop if one is on, or when you press *Stop*. Then press play to hear your
+take together with the band. It has a track of its own with mute, solo and volume,
+goes along when you change speed or key, and is part of *Save this mix*.
+
+- **Use headphones,** or the microphone picks up the band as well.
+- **Timing:** sound takes a moment to reach your ears and to come back from the
+  microphone, and browsers often don't know how long. If your takes sound late, use
+  *Measure the delay*: hold your headphones against the microphone while a few
+  short sounds play. With an instrument plugged in directly that isn't possible;
+  move the slider below your take until it fits. Both are remembered.
+- **Your takes stay in this browser.** They are never sent to the server and are
+  gone when you delete them or sign out, or when the song is deleted. Takes for
+  songs that someone shared with you also go after a month without use. *Save as a
+  file* keeps one for good.
+
+The browser asks before a page may use the microphone, and allows it only over
+https or on your own machine. This was tested with Chromium and Firefox, with a
+simulated microphone.
+
 ### Key and chords
 
 The chords pass by above the tracks, with a line at every beat, and follow the
 key change. Click one to go there. On the command line, `separate` writes them
 to `chords.txt`, next to the tracks, and keeps one that is there already unless
 you use `-force`.
+
+**Chords for your instrument:** *Show the chords for* writes them as shapes for a
+guitar with a capo, and marks the fret that makes them easiest, or for instruments
+in B♭, E♭ and F, such as trumpet, alto saxophone and French horn. This changes only
+what is written, not the sound. On the command line, `separate -chords-for capo2`
+does the same for `chords.txt`; `bb`, `eb` and `f` are the others.
 
 **To correct them,** choose *Correct them* above the chords of your own song and
 click a chord. You can rename it, alone or together with all others of that name,

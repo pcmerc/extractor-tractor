@@ -57,6 +57,10 @@ as if it were already taken over.
 - Settings, section names and corrected chords that a browser sends to be
   remembered are checked value by value, and only what was understood is stored.
   Links to a shared song show the corrected chords, but not the rest.
+- The site may ask for the microphone, but not for the camera or anything else. It
+  is on only while a user records or measures the delay. Recordings are kept in the
+  user's own browser, where anyone who can use that browser could hear them; no part
+  of the program sends them anywhere. Signing out deletes them.
 - Sign-in, registration, uploads, storage, daily use and the queue are limited.
 - https is required except on the same machine.
 - Songs are deleted on schedule unless their user keeps them, which is limited to

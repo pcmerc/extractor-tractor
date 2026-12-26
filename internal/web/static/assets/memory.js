@@ -2,6 +2,7 @@
 // that it is the same on all their devices, and for songs behind a link in this
 // browser until signing out.
 import { api } from "./dom.js";
+import { isTransposing } from "./music.js";
 
 const DELAY = 1500; // moving a slider should not send a request for every step
 
@@ -11,6 +12,29 @@ function stored(key) {
   } catch {
     return {};
   }
+}
+
+// Small settings of this device. Some browsers forbid storing anything.
+export function recall(key) {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+export function remember(key, value) {
+  try {
+    localStorage.setItem(key, value);
+  } catch (error) {
+    console.warn("not remembered:", error.message);
+  }
+}
+
+// A trumpet stays a trumpet: the instrument that was chosen last is where a new
+// song starts, on this device. A capo is not, because it depends on the song.
+export const usualInstrument = () => recall("instrument") ?? "";
+export function rememberInstrument(instrument) {
+  if (instrument === "" || isTransposing(instrument)) remember("instrument", instrument);
 }
 
 export class Memory {
