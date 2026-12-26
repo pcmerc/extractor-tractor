@@ -9,6 +9,7 @@ import (
 
 	"github.com/pcmerc/extractor-tractor/internal/auth"
 	"github.com/pcmerc/extractor-tractor/internal/engine"
+	"github.com/pcmerc/extractor-tractor/internal/music"
 )
 
 // States of a job.
@@ -24,6 +25,17 @@ const (
 // server do so for ever.
 const MaxAttempts = 2
 
+// never is when a kept song expires: the last second of the year 9999. As an
+// ordinary time it needs no exceptions elsewhere, and programs from before songs
+// could be kept don't delete them either.
+const never = 253402300799
+
+// Harmony is the key and the chords of a song.
+type Harmony struct {
+	Key    *music.Key    `json:"key"` // nil when unknown
+	Chords []music.Chord `json:"chords"`
+}
+
 // Job is one song that a user submitted.
 type Job struct {
 	ID         string
@@ -36,14 +48,22 @@ type Job struct {
 	CreatedAt  time.Time
 	FinishedAt time.Time
 	ExpiresAt  time.Time
+	Kept       bool // stays until the user deletes it
 	Shared     bool // others can open it through a link
+
+	// Harmony is what the user made of the engine's estimate in Result, or that
+	// estimate itself.
+	Harmony
+	Corrected      bool
+	HarmonyVersion int64 // for SaveHarmony
 }
 
 // Quota limits what one user may do. Active and Stored also protect the server
 // as a whole, together with Queue.
 type Quota struct {
 	Active  int // queued or running, per user
-	Stored  int // kept, per user
+	Stored  int // in the library, per user
+	Kept    int // of those, exempt from KeepFor
 	Daily   int // started per day, per user
 	Queue   int // queued, for all users together
 	KeepFor time.Duration
@@ -123,14 +143,17 @@ func (s *Store) CreateJob(ctx context.Context, id string, userID int64, title, m
 }
 
 const jobColumns = `id, user_id, title, model, state, error, result, created_at, finished_at, expires_at,
-	EXISTS (SELECT 1 FROM shares WHERE shares.job_id = jobs.id)`
+	EXISTS (SELECT 1 FROM shares WHERE shares.job_id = jobs.id),
+	COALESCE((SELECT version FROM corrections WHERE corrections.job_id = jobs.id), 0),
+	COALESCE((SELECT harmony FROM corrections WHERE corrections.job_id = jobs.id), '')`
 
 func scanJob(row interface{ Scan(...any) error }) (Job, error) {
 	var job Job
-	var result string
+	var result, harmony string
 	var created, expires int64
 	var finished sql.NullInt64
-	if err := row.Scan(&job.ID, &job.UserID, &job.Title, &job.Model, &job.State, &job.Error, &result, &created, &finished, &expires, &job.Shared); err != nil {
+	if err := row.Scan(&job.ID, &job.UserID, &job.Title, &job.Model, &job.State, &job.Error, &result, &created, &finished, &expires,
+		&job.Shared, &job.HarmonyVersion, &harmony); err != nil {
 		return Job{}, notFound(err)
 	}
 	if result != "" {
@@ -138,7 +161,14 @@ func scanJob(row interface{ Scan(...any) error }) (Job, error) {
 			return Job{}, err
 		}
 	}
-	job.CreatedAt, job.ExpiresAt = time.UnixMilli(created), time.Unix(expires, 0)
+	job.Harmony = Harmony{job.Result.Key, job.Result.Chords}
+	if job.Corrected = harmony != ""; job.Corrected {
+		job.Harmony = Harmony{}
+		if err := json.Unmarshal([]byte(harmony), &job.Harmony); err != nil {
+			return Job{}, err
+		}
+	}
+	job.CreatedAt, job.ExpiresAt, job.Kept = time.UnixMilli(created), time.Unix(expires, 0), expires == never
 	if finished.Valid {
 		job.FinishedAt = time.Unix(finished.Int64, 0)
 	}
@@ -178,6 +208,63 @@ func (s *Store) Ahead(ctx context.Context, job Job) (int, error) {
 // DeleteJob removes one of the user's own jobs.
 func (s *Store) DeleteJob(ctx context.Context, userID int64, id string) error {
 	return changed(s.db.ExecContext(ctx, `DELETE FROM jobs WHERE id = ? AND user_id = ?`, id, userID))
+}
+
+// Keep exempts one of the user's own finished songs from expiry, as long as they
+// keep fewer than limit.
+func (s *Store) Keep(ctx context.Context, userID int64, id string, limit int) error {
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		var expires int64
+		var kept int
+		if err := tx.QueryRowContext(ctx, `SELECT expires_at, (SELECT COUNT(*) FROM jobs WHERE user_id = ?1 AND expires_at = ?2)
+			FROM jobs WHERE user_id = ?1 AND id = ?3 AND state = 'done'`, userID, never, id).Scan(&expires, &kept); err != nil {
+			return notFound(err)
+		}
+		if expires == never {
+			return nil
+		}
+		if kept >= limit {
+			return &QuotaError{"kept"}
+		}
+		_, err := tx.ExecContext(ctx, `UPDATE jobs SET expires_at = ? WHERE id = ?`, never, id)
+		return err
+	})
+}
+
+// StopKeeping lets one of the user's own kept songs expire after keepFor, which
+// starts now. Any other song stays as it is.
+func (s *Store) StopKeeping(ctx context.Context, userID int64, id string, keepFor time.Duration) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE jobs SET expires_at = ? WHERE id = ? AND user_id = ? AND expires_at = ?`,
+		s.now().Add(keepFor).Unix(), id, userID, never)
+	return err
+}
+
+// SaveHarmony replaces the key and the chords of one of the user's own finished
+// songs, or goes back to the engine's estimate when harmony is nil. It fails with
+// ErrChanged when version is not the latest one, so that nobody undoes changes
+// that they haven't seen, and returns the new version.
+func (s *Store) SaveHarmony(ctx context.Context, userID int64, id string, version int64, harmony *Harmony) (int64, error) {
+	encoded := ""
+	if harmony != nil {
+		data, err := json.Marshal(harmony)
+		if err != nil {
+			return 0, err
+		}
+		encoded = string(data)
+	}
+	return version + 1, s.tx(ctx, func(tx *sql.Tx) error {
+		var latest int64
+		if err := tx.QueryRowContext(ctx, `SELECT COALESCE((SELECT version FROM corrections WHERE job_id = jobs.id), 0)
+			FROM jobs WHERE id = ? AND user_id = ? AND state = 'done'`, id, userID).Scan(&latest); err != nil {
+			return notFound(err)
+		}
+		if latest != version {
+			return ErrChanged
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO corrections (job_id, version, harmony) VALUES (?, ?, ?)
+			ON CONFLICT DO UPDATE SET version = excluded.version, harmony = excluded.harmony`, id, version+1, encoded)
+		return err
+	})
 }
 
 // Share creates the link secret for one of the user's own finished songs. An

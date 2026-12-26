@@ -14,6 +14,7 @@ test("names of keys and chords", () => {
     [m.keyName(m.up(c, -1)), "B major"], [m.keyName(m.up(g, 14)), "A minor"],
     [m.chordName(c, chord(9, "min")).join(""), "Am"], [m.chordName(c, chord(10, "maj")).join(""), "B♭"], [m.chordName(c, chord(6, "min7")).join(""), "F♯m7"], [m.chordName(c, chord(0, "none")).join(""), "–"],
     [m.chordName(a, chord(6, "min")).join(""), "F♯m"], [m.chordName(a, chord(10, "maj7")).join(""), "B♭maj7"], [m.chordName(e, chord(11, "7")).join(""), "B7"], [m.chordName(e, chord(8, "min")).join(""), "G♯m"],
+    [m.chordName(c, chord(11, "min7b5")).join(""), "Bm7♭5"], [m.chordName(c, chord(2, "sus4")).join(""), "Dsus4"], [m.chordName(c, chord(7, "9")).join(""), "G9"], [m.chordName(c, chord(4, "min6")).join(""), "Em6"],
     [m.chordName(g, chord(3, "maj")).join(""), "E♭"], [m.chordName(ab, m.up(chord(1, "maj"), 12)).join(""), "D♭"],
   ]) assert.equal(got, want);
 });
@@ -31,4 +32,64 @@ test("beats inside a chord", () => {
   assert.deepEqual(m.beatsWithin(grid, 0.76, 1.24), { first: 0, period: 0.48 });
   assert.equal(m.beatsWithin(grid, 0.3, 0.6), null);
   assert.equal(m.beatsWithin([], 0, 4), null);
+});
+
+// A short way to write chords: "0Am 2F" starts Am at 0 and F at 2 seconds.
+const roots = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11, N: 0 };
+const song = (text) => text.split(" ").map((word) => {
+  const [, start, root, minor] = /^([\d.]+)([A-GN])(m?)$/.exec(word);
+  return { start: Number(start), root: roots[root], kind: root === "N" ? "none" : minor ? "min" : "maj" };
+});
+
+test("changing a chord", () => {
+  const chords = song("0Am 2F 4C 6Am 8Am 10N");
+  const original = structuredClone(chords);
+  assert.deepEqual(m.changeChord(chords, 1, song("0G")[0]), song("0Am 2G 4C 6Am 8Am 10N"));
+  assert.deepEqual(m.changeChord(chords, 0, song("0Dm")[0], true), song("0Dm 2F 4C 6Dm 10N")); // both and their neighbours
+  assert.deepEqual(m.changeChord(chords, 1, song("0Am")[0]), song("0Am 4C 6Am 8Am 10N")); // like the one before
+  assert.deepEqual(m.changeChord(chords, 2, song("0Am")[0]), song("0Am 2F 4Am 8Am 10N")); // like the one after
+  assert.deepEqual(m.changeChord(chords, 5, song("0C")[0], true), song("0Am 2F 4C 6Am 8Am 10C"));
+  assert.deepEqual(m.changeChord(song("0N 2C"), 0, song("0D")[0]), song("0D 2C"));
+  // Chords that had the new name already are not affected by the next change.
+  assert.deepEqual(m.changeChord(song("0Am 2Dm 4C 6Am"), 0, song("0Dm")[0], true), song("0Dm 4C 6Dm"));
+  assert.deepEqual(chords, original);
+});
+
+test("removing, moving and splitting a chord", () => {
+  const chords = song("0Am 2F 4C 6F");
+  assert.deepEqual(m.removeChord(chords, 1), song("0Am 4C 6F"));
+  assert.deepEqual(m.removeChord(chords, 0), song("0F 4C 6F"));
+  assert.deepEqual(m.removeChord(chords, 2), song("0Am 2F")); // F goes on
+  assert.deepEqual(m.removeChord(chords, 3), song("0Am 2F 4C"));
+  assert.deepEqual(m.removeChord(song("0C"), 0), song("0C"));
+  assert.deepEqual(m.moveChord(chords, 1, 2.5), song("0Am 2.5F 4C 6F"));
+  assert.deepEqual(m.splitChord(chords, 3, 7), song("0Am 2F 4C 6F 7F"));
+});
+
+test("where a chord can move or be split", () => {
+  const chords = song("0.5Am 2F 3C");
+  const grid = [0.5, 1, 1.5, 2, 2.5, 3, 3.5, 4];
+  const moved = (index, direction, beats = grid) => m.movedStart(chords, index, beats, 4.2, direction);
+  assert.deepEqual([moved(1, -1), moved(1, 1), moved(2, 1), moved(2, -1)], [1.5, 2.5, 3.5, 2.5]);
+  assert.deepEqual([moved(0, -1), moved(0, 1)], [0, 1]); // to the start of the song
+  assert.deepEqual([moved(1, -1, []), moved(1, 1, [])], [1.75, 2.25]);
+  assert.equal(m.movedStart(song("0C 1F 1.5G"), 1, [0, 1, 1.5], 4, -1), null);
+  assert.equal(m.movedStart(song("0C 1F 1.5G"), 1, [0, 1, 1.5], 4, 1), null);
+  assert.equal(m.movedStart(song("0C"), 0, grid, 4, -1), null);
+  assert.equal(m.movedStart(song("0C 1F"), 1, [0, 1], 4, 1), null); // no beat after it
+
+  const split = (index, position, beats = grid) => m.splitTime(chords, index, beats, 4.2, position);
+  assert.deepEqual([split(0, 0, [0.5, 1.2, 1.9]), split(0, 1.6), split(1, 0), split(2, 3.9)], [1.2, 1.5, 2.5, 4]);
+  assert.equal(split(0, 1.6, []), 1.6);
+  assert.equal(m.splitTime(song("0C 0.15F"), 0, [], 4, 0), null);
+});
+
+test("the usual chords of a song", () => {
+  assert.deepEqual(m.usualChords(song("0Am 2F 3N 8Am 9C"), 14), [{ root: 0, kind: "maj" }, { root: 9, kind: "min" }, { root: 5, kind: "maj" }]);
+  assert.deepEqual(m.usualChords([], 12), []);
+});
+
+test("every kind has a name of its own", () => {
+  const names = m.kinds.map((kind) => m.chordName(key(0), chord(0, kind)).join(""));
+  assert.equal(new Set(names).size, 17);
 });

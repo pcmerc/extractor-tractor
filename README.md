@@ -7,7 +7,8 @@ everything else, so that you can mute your own part and play along.
   for each track, 50 to 150% speed without changing pitch, key changes, named
   sections to loop, a speed trainer, a metronome that follows the band, and
   export of your own backing track.
-- **Key and chords**, found in the recording and shown while the song plays.
+- **Key and chords**, found in the recording and shown while the song plays. You
+  can correct them by hand.
 - **Sharing**: a private link that lets your bandmates open a song in the player
   and download its tracks.
 - **Command line** for your own files.
@@ -154,6 +155,10 @@ Then open <http://localhost:8080>.
   your own songs are stored with the song on the server. For songs that someone
   shared with you, they stay in your browser until you sign out.
 
+- **Keeping songs:** songs are deleted after a week, together with their sections,
+  settings and corrected chords. *Keep* in the list or on the song's page ends
+  that for a song, for up to 10 songs. *Stop keeping* gives it a week again.
+
 Songs that were separated by version 0.2 or older have no beats and chords. The
 metronome then clicks evenly at their tempo, which can drift from the band;
 upload such a song again to change that.
@@ -165,12 +170,18 @@ key change. Click one to go there. On the command line, `separate` writes them
 to `chords.txt`, next to the tracks, and keeps one that is there already unless
 you use `-force`.
 
-They are estimates, so check them by ear. Only major, minor and seventh chords
-are told apart, and anything else gets the nearest of those names. With 180
-recordings of a single guitar whose chords are known, the root and major or
-minor were right 77% of the time, and the key in 131 of them. The same
-recordings helped to tune the program, so expect a bit less. Songs with nothing
-but drums or voices get no chords.
+**To correct them,** choose *Correct them* above the chords of your own song and
+click a chord. You can rename it, alone or together with all others of that name,
+move its start by a beat, split it, or give its time to the chord before it. The
+key can be changed there too. Everything is saved at once and also shows for people
+who open the song through a link. *Back to the estimates* removes all corrections.
+
+They are estimates, so check them by ear. By itself, the program finds only major,
+minor and seventh chords, and gives anything else the nearest of those names. With
+180 recordings of a single guitar whose chords are known, the root and major or
+minor were right 77% of the time, and the key in 131 of them. The same recordings
+helped to tune the program, so expect a bit less. Songs with nothing but drums or
+voices get no chords.
 
 ### On the internet
 
@@ -206,14 +217,17 @@ limits, such as upload size and songs per day, are options of `serve`; see
 **Accounts:** `extractor-tractor user` lists, blocks and deletes accounts and
 resets passwords. **Updates:** `docker compose pull`, then
 `docker compose up -d`. **Backups:** the volume `extractor-tractor_data` holds
-accounts and songs.
+accounts and songs. **Disk space:** a song takes roughly 30 MB per minute. Kept
+songs stay, so plan for up to `MAX_KEPT` songs per user. Uploads are refused when
+less than 5 GB is left.
 
 ### Sharing songs
 
 *Share* on a song's page creates a link. Whoever opens it gets the same player
 and can download the tracks, but can't change or delete anything, and doesn't
 see your sections and settings. The link works
-until its owner stops sharing or the song is deleted.
+until its owner stops sharing or the song is deleted, so for a song that you keep
+it works until you end it.
 
 By default only people with an account can open links. `SHARING=anyone` in
 `.env` (or `serve -sharing anyone`) drops that condition, and `off` removes the
@@ -223,8 +237,9 @@ on again.
 ### Your responsibility
 
 If strangers can use your site, you are responsible for what they upload. Songs
-are private to each user unless they share them, and deleted after a week, which
-limits the problem but doesn't remove it. Consider terms of use and a contact
+are private to each user unless they share them, and deleted after a week unless
+their user keeps them, which limits the problem but doesn't remove it. `MAX_KEPT=0`
+in `.env` turns keeping off. Consider terms of use and a contact
 address for complaints.
 
 ## Practice coach

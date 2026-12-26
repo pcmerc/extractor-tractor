@@ -43,7 +43,8 @@ type jobView struct {
 	Fraction  float64       `json:"fraction"`
 	Ahead     int           `json:"ahead"`
 	Created   time.Time     `json:"created"`
-	Expires   time.Time     `json:"expires"`
+	Expires   time.Time     `json:"expires,omitzero"` // not for kept songs
+	Kept      bool          `json:"kept"`
 	Seconds   float64       `json:"seconds"`
 	BPM       float64       `json:"bpm"`
 	FirstBeat float64       `json:"first_beat"`
@@ -54,15 +55,22 @@ type jobView struct {
 	// Only when one song is asked for, because they are long.
 	Beats  []float64     `json:"beats,omitempty"`
 	Chords []music.Chord `json:"chords,omitempty"`
+	// Whether the owner changed the key or the chords, and the number to send
+	// along with the next change.
+	Corrected     bool  `json:"corrected,omitempty"`
+	ChordsVersion int64 `json:"chords_version,omitempty"`
 	// Only for the owner.
 	Practice *practice `json:"practice,omitempty"`
 }
 
 func (s *Server) view(r *http.Request, job store.Job) (jobView, error) {
 	view := jobView{
-		ID: job.ID, Title: job.Title, Model: job.Model, State: job.State, Created: job.CreatedAt, Expires: job.ExpiresAt,
+		ID: job.ID, Title: job.Title, Model: job.Model, State: job.State, Created: job.CreatedAt, Kept: job.Kept,
 		Seconds: job.Result.Seconds, BPM: job.Result.BPM, FirstBeat: job.Result.FirstBeat, Stems: job.Result.Stems,
-		Shared: job.Shared && s.config.Sharing != SharingOff, Key: job.Result.Key,
+		Shared: job.Shared && s.config.Sharing != SharingOff, Key: job.Key,
+	}
+	if !job.Kept {
+		view.Expires = job.ExpiresAt
 	}
 	switch job.State {
 	case store.Failed:
@@ -180,7 +188,7 @@ func (s *Server) getJob(source jobSource, own bool) http.HandlerFunc {
 			internal(w, r, err)
 			return
 		}
-		view.Beats, view.Chords = job.Result.Beats, job.Result.Chords
+		view.Beats, view.Chords, view.Corrected, view.ChordsVersion = job.Result.Beats, job.Chords, job.Corrected, job.HarmonyVersion
 		// Behind a link, nobody learns how the owner practises.
 		if own && job.State == store.Done {
 			if view.Practice, err = s.practice(r, job); err != nil {
@@ -250,6 +258,7 @@ func fileName(title string) string {
 var quotaMessages = map[string]string{
 	"active": "You already have songs in progress. Wait for one to finish.",
 	"stored": "Your library is full. Delete a song first.",
+	"kept":   "You already keep as many songs as you can. Stop keeping another one first.",
 	"daily":  "You've used today's allowance. It resets at midnight UTC.",
 	"queue":  "The server has too many songs waiting. Try again later.",
 }
@@ -463,7 +472,7 @@ func (s *Server) postCoach(w http.ResponseWriter, r *http.Request, user store.Us
 		badRequest(w, "That request could not be read.")
 		return
 	}
-	song := coach.Song{Title: job.Title, Seconds: job.Result.Seconds, BPM: job.Result.BPM, Key: job.Result.Key, Chords: job.Result.Chords}
+	song := coach.Song{Title: job.Title, Seconds: job.Result.Seconds, BPM: job.Result.BPM, Key: job.Key, Chords: job.Chords, Corrected: job.Corrected}
 	for _, stem := range job.Result.Stems {
 		song.Stems = append(song.Stems, coach.Stem{Name: stem.Name, LevelDB: stem.LevelDB})
 	}

@@ -131,7 +131,7 @@ dialog::backdrop { background: rgb(0 0 0 / .5); }
 .choice input:focus-visible + span { outline: 3px solid var(--accent); outline-offset: 2px; }
 .songs { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--line); }
 .song { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 14rem) auto; gap: .25rem 1rem; align-items: center; padding: .8rem 0; border-bottom: 1px solid var(--line); }
-.song > button { grid-column: 3; }
+.song > button, .song > .row { grid-column: 3; justify-content: end; }
 .what { display: grid; min-width: 0; }
 .what > :first-child { font-weight: 600; font-size: 1.1rem; overflow-wrap: anywhere; }
 .what > span { color: var(--soft); font-variant-numeric: tabular-nums; }
@@ -156,7 +156,8 @@ dialog::backdrop { background: rgb(0 0 0 / .5); }
 .settings { display: flex; flex-wrap: wrap; gap: .9rem 2rem; }
 .control { display: grid; gap: .2rem; }
 .control .label { font-size: .875rem; color: var(--soft); }
-.control .row { display: flex; align-items: center; gap: .4rem; flex-wrap: wrap; }
+.row { display: flex; align-items: center; gap: .4rem; flex-wrap: wrap; }
+.row.between { justify-content: space-between; }
 .control output { font-weight: 600; min-width: 4.2rem; text-align: center; font-variant-numeric: tabular-nums; }
 .control output.key { min-width: 8.2rem; }
 .control input[type=range] { width: 11rem; }
@@ -173,7 +174,10 @@ dialog::backdrop { background: rgb(0 0 0 / .5); }
   border: 0; border-left: 2px solid var(--ink); border-radius: 0; background: linear-gradient(to right, var(--line) 1px, transparent 1px) calc(var(--first) - 2px) 0 / var(--beat) 100% var(--sunk); }
 .chords button.now { background-color: var(--surface); color: var(--accent); }
 .chords button.outside { opacity: .4; }
+.chords button.picked { outline: 2px solid var(--accent); outline-offset: -2px; }
 .chords small { font-size: 1.05rem; color: inherit; }
+.chord-editor { display: flex; flex-wrap: wrap; align-items: end; gap: .9rem 2rem; padding: 1rem; margin-top: .4rem; background: var(--surface); border: 1px solid var(--line); border-radius: var(--round); }
+.chord-editor strong { min-width: 7.5rem; text-align: center; font-variant-numeric: tabular-nums; }
 
 .tracks { position: relative; border-top: 1px solid var(--line); }
 .lane { display: grid; grid-template-columns: var(--controls) minmax(0, 1fr); border-bottom: 1px solid var(--line); min-height: 5.25rem; }
@@ -223,7 +227,7 @@ kbd { font: 600 .8rem/1 Barlow, sans-serif; border: 1px solid var(--line); borde
   .lane .name { font-size: 1.1rem; }
   .song { grid-template-columns: minmax(0, 1fr) auto; }
   .song progress { grid-column: 1 / -1; grid-row: 2; }
-  .song > button { grid-column: 2; grid-row: 1; }
+  .song > button, .song > .row { grid-column: 2; grid-row: 1; }
   .settings { gap: .9rem 1.4rem; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }

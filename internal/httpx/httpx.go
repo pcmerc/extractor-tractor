@@ -96,7 +96,12 @@ func Error(w http.ResponseWriter, status int, code, message string) {
 
 // ReadJSON decodes a small JSON request body, refusing anything unexpected.
 func ReadJSON(w http.ResponseWriter, r *http.Request, into any) error {
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
+	return ReadLongJSON(w, r, into, 64<<10)
+}
+
+// ReadLongJSON does the same with another limit, in bytes.
+func ReadLongJSON(w http.ResponseWriter, r *http.Request, into any, limit int64) error {
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(into); err != nil {
 		return err

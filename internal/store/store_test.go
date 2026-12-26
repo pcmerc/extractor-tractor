@@ -5,12 +5,15 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/pcmerc/extractor-tractor/internal/engine"
+	"github.com/pcmerc/extractor-tractor/internal/music"
 )
 
 func open(t *testing.T) *Store {
@@ -182,6 +185,110 @@ func TestPractice(t *testing.T) {
 	var left int
 	if s.db.QueryRow(`SELECT COUNT(*) FROM practice`).Scan(&left); left != 0 {
 		t.Error("settings outlived their song")
+	}
+}
+
+func TestKeep(t *testing.T) {
+	s, ctx := open(t), t.Context()
+	alice, bob := addUser(t, s, "alice"), addUser(t, s, "bob")
+	now := time.Now()
+	s.now = func() time.Time { return now }
+	for _, id := range []string{"a", "b", "c", "waiting"} {
+		if _, err := s.CreateJob(ctx, id, alice.ID, id, "6stem", generous); err != nil {
+			t.Fatal(err)
+		}
+		if id != "waiting" {
+			s.NextJob(ctx)
+			s.FinishJob(ctx, id, engine.Result{}, "")
+		}
+	}
+	for id, user := range map[string]User{"waiting": alice, "nothing": alice, "a": bob} {
+		if err := s.Keep(ctx, user.ID, id, 2); !errors.Is(err, ErrNotFound) {
+			t.Errorf("%s keeps %s: %v", user.Username, id, err)
+		}
+	}
+	for _, id := range []string{"a", "b", "a"} {
+		if err := s.Keep(ctx, alice.ID, id, 2); err != nil {
+			t.Errorf("%s: %v", id, err)
+		}
+	}
+	var quota *QuotaError
+	if err := s.Keep(ctx, alice.ID, "c", 2); !errors.As(err, &quota) || quota.Limit != "kept" {
+		t.Errorf("third song: %v", err)
+	}
+	s.StopKeeping(ctx, bob.ID, "a", time.Minute) // not theirs
+	if job, _ := s.Job(ctx, alice.ID, "a"); !job.Kept {
+		t.Error("bob ended the keeping of alice's song")
+	}
+	secret, _ := s.Share(ctx, alice.ID, "a")
+
+	now = now.Add(2 * time.Hour)
+	if expired, err := s.Expire(ctx); err != nil || len(expired) != 2 || slices.Contains(expired, "a") || slices.Contains(expired, "b") {
+		t.Errorf("expired %v, %v", expired, err)
+	}
+	if _, err := s.SharedJob(ctx, secret); err != nil {
+		t.Errorf("link to a kept song: %v", err)
+	}
+	// The time starts anew, and only for a song that was kept.
+	for range 2 {
+		if err := s.StopKeeping(ctx, alice.ID, "a", time.Hour); err != nil {
+			t.Error(err)
+		}
+		if job, _ := s.Job(ctx, alice.ID, "a"); job.Kept || job.ExpiresAt.Unix() != now.Add(time.Hour).Unix() && job.ExpiresAt.Unix() != now.Add(30*time.Minute).Unix() {
+			t.Errorf("got %+v", job)
+		}
+		now = now.Add(30 * time.Minute)
+	}
+	now = now.Add(time.Hour)
+	if expired, _ := s.Expire(ctx); !slices.Equal(expired, []string{"a"}) {
+		t.Errorf("expired %v", expired)
+	}
+}
+
+func TestHarmony(t *testing.T) {
+	s, ctx := open(t), t.Context()
+	alice, bob := addUser(t, s, "alice"), addUser(t, s, "bob")
+	s.CreateJob(ctx, "a", alice.ID, "a", "6stem", generous)
+	corrected := &Harmony{&music.Key{Root: 9, Minor: true}, []music.Chord{{Start: 0, Root: 9, Kind: music.Min}}}
+	if _, err := s.SaveHarmony(ctx, alice.ID, "a", 0, corrected); !errors.Is(err, ErrNotFound) {
+		t.Errorf("unfinished song: %v", err)
+	}
+	s.NextJob(ctx)
+	found := Harmony{&music.Key{Root: 0}, []music.Chord{{Start: 0, Root: 0, Kind: music.Maj}, {Start: 2, Root: 5, Kind: music.Maj}}}
+	s.FinishJob(ctx, "a", engine.Result{Key: found.Key, Chords: found.Chords}, "")
+	expect := func(what string, want Harmony, corrected bool, version int64) {
+		t.Helper()
+		jobs, err := s.Jobs(ctx, alice.ID)
+		if err != nil || len(jobs) != 1 {
+			t.Fatalf("%s: %v, %v", what, jobs, err)
+		}
+		if job := jobs[0]; !reflect.DeepEqual(job.Harmony, want) || job.Corrected != corrected || job.HarmonyVersion != version || !reflect.DeepEqual(job.Result.Chords, found.Chords) {
+			t.Errorf("%s: got %+v", what, job)
+		}
+	}
+	save := func(user User, version int64, harmony *Harmony, want error) {
+		t.Helper()
+		if _, err := s.SaveHarmony(ctx, user.ID, "a", version, harmony); !errors.Is(err, want) {
+			t.Errorf("version %d: got %v, want %v", version, err, want)
+		}
+	}
+	expect("new", found, false, 0)
+	save(bob, 0, corrected, ErrNotFound)
+	save(alice, 1, corrected, ErrChanged)
+	save(alice, 0, corrected, nil)
+	expect("corrected", *corrected, true, 1)
+	save(alice, 0, &found, ErrChanged) // a page that is out of date
+	save(alice, 1, nil, nil)
+	expect("back to the estimate", found, false, 2)
+	save(alice, 0, corrected, ErrChanged)
+	save(alice, 2, corrected, nil)
+	expect("corrected again", *corrected, true, 3)
+	if err := s.DeleteJob(ctx, alice.ID, "a"); err != nil {
+		t.Fatal(err)
+	}
+	var left int
+	if s.db.QueryRow(`SELECT COUNT(*) FROM corrections`).Scan(&left); left != 0 {
+		t.Error("corrections outlived their song")
 	}
 }
 

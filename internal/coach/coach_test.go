@@ -219,6 +219,12 @@ func TestChordsInPrompt(t *testing.T) {
 		long.Chords = append(long.Chords, []music.Chord{{Root: 9, Kind: music.Min}, {Root: 5, Kind: music.Maj}, {Kind: music.Silent}}[i%3])
 		long.Chords[i].Start = float64(i * 2)
 	}
+	corrected := long
+	corrected.Chords, corrected.Corrected = long.Chords[:2], true
+	if got := system(corrected, Practice{Speed: 1}); !strings.Contains(got, "corrected the key or some of the chords by hand") ||
+		!strings.Contains(got, "- Partly corrected key: A minor\n- Partly corrected chords (whole song)") || !strings.Contains(got, ": 0:00 Am, 0:02 F\n") {
+		t.Errorf("corrected: %s", got[len(instructions):])
+	}
 	for name, test := range map[string]struct {
 		song     Song
 		practice Practice

@@ -85,6 +85,7 @@ type sessionInfo struct {
 		Minutes  int `json:"minutes"`
 		Daily    int `json:"daily"`
 		Stored   int `json:"stored"`
+		Kept     int `json:"kept"`
 		KeepDays int `json:"keep_days"`
 		Password int `json:"password"`
 	} `json:"limits"`
@@ -99,6 +100,7 @@ func (s *Server) sessionInfo(user string) sessionInfo {
 	info.Limits.Minutes = int(s.config.MaxDuration.Minutes())
 	info.Limits.Daily = s.config.Quota.Daily
 	info.Limits.Stored = s.config.Quota.Stored
+	info.Limits.Kept = s.config.Quota.Kept
 	info.Limits.KeepDays = int(s.config.Quota.KeepFor.Hours() / 24)
 	info.Limits.Password = auth.MinPassword
 	return info
