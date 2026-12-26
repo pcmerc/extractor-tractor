@@ -22,6 +22,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import random
 import re
 import sys
 import threading
@@ -282,6 +283,10 @@ def separate(job: Job) -> None:
         emit("progress", stage="separating", fraction=round((finished + within) / passes, 4))
 
     emit("progress", stage="separating", fraction=0.0)
+    # Demucs moves the song by a random fraction of a second. Without a fixed seed, the
+    # same song would sound slightly different each time, and where two tempos fit
+    # about equally well, that decided between them.
+    random.seed(0)
     with torch.no_grad():
         stems = apply_model(
             model, ((mix - mean) / spread)[None], device=device, shifts=job.shifts, split=True, overlap=0.25, callback=report
