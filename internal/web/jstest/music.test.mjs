@@ -114,3 +114,18 @@ test("every kind has a name of its own", () => {
   const names = m.kinds.map((kind) => m.chordName(key(0), chord(0, kind)).join(""));
   assert.equal(new Set(names).size, 17);
 });
+
+// The same examples as in internal/music/music_test.go.
+test("names of sections", () => {
+  for (const [kinds, want] of [
+    ["intro verse chorus outro", "Intro, Verse, Chorus, Outro"],
+    ["verse chorus verse chorus chorus", "Verse 1, Chorus 1, Verse 2, Chorus 2a, Chorus 2b"],
+    ["intro intro verse verse verse", "Intro a, Intro b, Verse a, Verse b, Verse c"],
+    ["part part part", "Part 1, Part 2, Part 3"],
+    ["instrumental bridge instrumental", "Instrumental 1, Bridge, Instrumental 2"],
+  ]) assert.equal(m.nameSections(kinds.split(" ").map((kind, start) => ({ start, kind })), 99).map((one) => one.name).join(", "), want);
+  assert.deepEqual(m.nameSections([], 10), []);
+  const many = m.nameSections(Array.from({ length: 28 }, (_, start) => ({ start, kind: "outro" })), 28);
+  assert.deepEqual([many[0], many[25], many[26], many[27]], [
+    { name: "Outro a", start: 0, end: 1 }, { name: "Outro z", start: 25, end: 26 }, { name: "Outro aa", start: 26, end: 27 }, { name: "Outro ab", start: 27, end: 28 }]);
+});

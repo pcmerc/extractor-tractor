@@ -33,10 +33,11 @@ from typing import Any
 import numpy as np
 
 # Python runs isolated from the folder it was started in, and so doesn't look for
-# analyze.py by itself. Last in line, this folder can't replace a library.
+# the other files by itself. Last in line, this folder can't replace a library.
 sys.path.append(str(Path(__file__).resolve().parent))
 
 import analyze  # noqa: E402
+import sections  # noqa: E402
 
 SAMPLE_RATE = 44100
 CHANNELS = 2
@@ -319,9 +320,12 @@ def separate(job: Job) -> None:
     bpm, beats = rhythm or (None, [])
     # Songs with nothing but drums or voices have no chords. What leaks from them
     # into the other tracks added up to -17 dB and less when measured.
-    key, chords = None, []
+    notes = None
     if level_db(float(np.sqrt(np.mean(harmony**2)))) > -15:
-        key, chords = analyze.find_chords(harmony, bass, SAMPLE_RATE, beats)
+        notes = analyze.find_notes(harmony, bass, SAMPLE_RATE)
+    key, chords = analyze.find_chords(harmony, notes, SAMPLE_RATE, beats)
+    mono = ((name, stem.mean(0).numpy()) for name, stem in zip(model.sources, stems))
+    parts = sections.find_sections(mono, notes, SAMPLE_RATE, beats)
 
     emit(
         "result",
@@ -332,6 +336,7 @@ def separate(job: Job) -> None:
         beats=beats,
         key=key,
         chords=chords,
+        sections=parts,
     )
 
 

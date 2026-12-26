@@ -316,6 +316,7 @@ func TestEveryPrivateRouteNeedsSignIn(t *testing.T) {
 	for _, target := range []string{
 		"GET /api/jobs", "POST /api/jobs?model=6stem", "GET /api/jobs/x", "DELETE /api/jobs/x", "GET /api/jobs/x/stems/drums.mp3",
 		"GET /api/jobs/x/archive", "PATCH /api/jobs/x/practice", "POST /api/jobs/x/coach", "POST /api/jobs/x/share", "DELETE /api/jobs/x/share",
+		"PATCH /api/jobs/x", "GET /api/setlists", "POST /api/setlists", "PUT /api/setlists/x", "DELETE /api/setlists/x",
 		"PUT /api/jobs/x/keep", "DELETE /api/jobs/x/keep", "PUT /api/jobs/x/chords", "DELETE /api/jobs/x/chords",
 		"GET /api/shared/x", "GET /api/shared/x/stems/drums.mp3", "GET /api/shared/x/archive", "POST /api/account/password", "POST /api/account/delete",
 	} {
@@ -376,7 +377,7 @@ func TestPractice(t *testing.T) {
 	// Nobody else sees them, not even with a link to the song.
 	_, reply := alice.json("POST", path+"/share", nil)
 	_, secret, _ := strings.Cut(reply["link"].(string), "/#/shared/")
-	if view := get(bob, "/api/shared/"+secret); view.Practice != nil || len(view.Beats) != 6 || view.Key == nil || len(view.Chords) != 2 {
+	if view := get(bob, "/api/shared/"+secret); view.Practice != nil || len(view.Beats) != 6 || view.Key == nil || len(view.Chords) != 2 || len(view.Suggested) != 2 {
 		t.Errorf("behind the link: %+v", view)
 	}
 	if status, _ := bob.json("PATCH", path+"/practice", settings(nil)); status != http.StatusNotFound {
@@ -418,6 +419,62 @@ func TestPractice(t *testing.T) {
 	alice.json("PATCH", path+"/practice", map[string]any{"sections": []any{}})
 	if view := get(alice, path); len(view.Practice.Sections) != 0 || view.Practice.Player == nil {
 		t.Errorf("after removing the last section: %+v", view.Practice)
+	}
+}
+
+func TestLibrary(t *testing.T) {
+	a := start(t, enginetest.New(t, enginetest.Works), nil)
+	alice, bob := a.user("alice"), a.user("bob")
+	path := enginetest.Song(t, "mp3")
+	_, first := alice.upload(path, "track01.mp3")
+	alice.wait(first.ID)
+	_, second := alice.upload(path, "track02.mp3")
+	alice.wait(second.ID)
+
+	song := "/api/jobs/" + first.ID
+	if status, reply := alice.json("PATCH", song, map[string]any{"title": " AC/DC –\n\u202eBack in Black.live "}); status != http.StatusOK || reply["title"] != "AC/DC – Back in Black.live" {
+		t.Errorf("rename: %d %v", status, reply)
+	}
+	for body, want := range map[string]int{`{"title":" \u200b "}`: 400, `{}`: 400, `{"title":5}`: 400, `{"title":"x","state":"done"}`: 400} {
+		if status, _, _ := alice.send("PATCH", song, strings.NewReader(body), nil); status != want {
+			t.Errorf("rename to %s: got %d", body, status)
+		}
+	}
+	if status, _ := bob.json("PATCH", song, map[string]any{"title": "Mine"}); status != http.StatusNotFound {
+		t.Errorf("rename someone else's song: got %d", status)
+	}
+
+	status, list := alice.json("POST", "/api/setlists", map[string]any{"name": " Friday\tgig ", "songs": []string{second.ID, "nonsense", first.ID}})
+	if songs, _ := list["songs"].([]any); status != http.StatusCreated || list["name"] != "Friday gig" || len(songs) != 2 || songs[0] != second.ID {
+		t.Fatalf("new setlist: %d %v", status, list)
+	}
+	setlist := fmt.Sprintf("/api/setlists/%v", list["id"])
+	change := map[string]any{"name": "Gig", "songs": []string{first.ID}, "version": list["version"]}
+	if status, _ := bob.json("PUT", setlist, change); status != http.StatusNotFound {
+		t.Errorf("change someone else's setlist: got %d", status)
+	}
+	bob.send("DELETE", setlist, nil, nil)
+	if status, reply := alice.json("PUT", setlist, change); status != http.StatusOK || reply["name"] != "Gig" || reply["version"] != 2.0 {
+		t.Errorf("change: %d %v", status, reply)
+	}
+	if status, reply := alice.json("PUT", setlist, change); status != http.StatusConflict || reply["error"] != "changed" {
+		t.Errorf("change of an old version: %d %v", status, reply)
+	}
+	for _, body := range []map[string]any{{"name": ""}, {"name": "x", "songs": "y"}, {"name": "x", "songs": make([]string, maxInSetlist+1)}, {"name": "x", "user_id": 2}} {
+		if status, _ := alice.json("POST", "/api/setlists", body); status != http.StatusBadRequest {
+			t.Errorf("setlist %.40v: got %d", body, status)
+		}
+	}
+	for c, want := range map[*client]string{alice: `"name":"Gig","songs":["` + first.ID + `"]`, bob: "[]"} {
+		if _, reply, _ := c.send("GET", "/api/setlists", nil, nil); !strings.Contains(string(reply), want) {
+			t.Errorf("got %s, want %s", reply, want)
+		}
+	}
+	if status, _, _ := alice.send("DELETE", setlist, nil, nil); status != http.StatusNoContent {
+		t.Errorf("delete: got %d", status)
+	}
+	if _, reply, _ := alice.send("GET", "/api/setlists", nil, nil); strings.TrimSpace(string(reply)) != "[]" {
+		t.Errorf("after deleting: %s", reply)
 	}
 }
 
@@ -688,6 +745,10 @@ func TestUploadLimits(t *testing.T) {
 			t.Errorf("upload %d: got %d, want %d", i, status, want)
 		}
 		ids = append(ids, job.ID)
+	}
+	// The page waits when it hears "busy", and gives up when it hears "quota".
+	if _, reply := alice.json("POST", "/api/jobs?model=6stem", nil); reply["error"] != "busy" {
+		t.Errorf("too many at once: %v", reply)
 	}
 	// Nothing may stay behind from refused uploads.
 	if entries, _ := os.ReadDir(a.server.dir); len(entries) != 2 {

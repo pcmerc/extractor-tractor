@@ -54,8 +54,9 @@ as if it were already taken over.
   one song, by default only to people who are signed in, and ends when the owner
   stops sharing, makes a new link, deletes the song or is blocked. Anyone who may
   open a link can also pass it on.
-- Settings, section names and corrected chords that a browser sends to be
-  remembered are checked value by value, and only what was understood is stored.
+- Titles, setlists, settings, section names and corrected chords that a browser
+  sends to be remembered are checked value by value, and only what was understood is
+  stored. A setlist only takes songs of its own user.
   Links to a shared song show the corrected chords, but not the rest.
 - The site may ask for the microphone, but not for the camera or anything else. It
   is on only while a user records or measures the delay. Recordings are kept in the

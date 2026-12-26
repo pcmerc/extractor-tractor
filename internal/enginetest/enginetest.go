@@ -101,6 +101,7 @@ func fake(mode string, args []string) int {
 	json.NewEncoder(os.Stdout).Encode(map[string]any{
 		"type": "result", "stems": stems, "bpm": 120, "first_beat": 0.25, "beats": []float64{0.25, 0.75, 1.25, 1.75, 2.25, 2.75},
 		"key": music.Key{Root: 9, Minor: true}, "chords": []music.Chord{{Start: 0, Root: 9, Kind: music.Min}, {Start: 1.25, Root: 5, Kind: music.Maj}},
+		"sections": []music.Section{{Start: 0, Kind: music.Intro}, {Start: 1, Kind: music.Verse}},
 	})
 	return 0
 }

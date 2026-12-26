@@ -7,7 +7,8 @@ import { api, askDialog, h, notify, saveFile } from "./dom.js";
 import { canKeep, keepLabel, lifetime, toggleKeep } from "./keep.js";
 import { beatGrid, clamp, clock, peaks, tapTempo, wav } from "./math.js";
 import { Memory, rememberInstrument, usualInstrument } from "./memory.js";
-import { capos, easiestCapo, isInstrument, keyName, up, written } from "./music.js";
+import { capos, easiestCapo, isInstrument, keyName, nameSections, up, written } from "./music.js";
+import { editSong } from "./setlists.js";
 import { shareDialog } from "./share.js";
 import { takePanel } from "./take-panel.js";
 
@@ -20,7 +21,8 @@ const percent = (rate) => `${Math.round(rate * 100)}%`;
 const number = (value, low, high, fallback) => (Number.isFinite(value) ? clamp(value, low, high) : fallback);
 
 // `base` is the API address of the song: the user's own, or behind a link.
-export async function songPage(base, session, { own }) {
+// It may have been opened from a `setlist`, whose `bar` leads to the next song.
+export async function songPage(base, session, { own, setlist, bar }) {
   const job = await api("GET", base);
   if (job.state !== "done") throw new Error("It's still being separated. Try again when it's done.");
   const memory = new Memory(job, base, own);
@@ -295,21 +297,37 @@ export async function songPage(base, session, { own }) {
   // --- Sections
 
   const sectionList = h("div", { class: "row" });
+  const suggested = nameSections(job.suggested ?? [], job.seconds);
+  const suggestedList = h("div", { class: "row" });
+  const suggestedControl = h("div", { class: "control" }, h("span", { class: "label" }, "Suggested sections, estimated from the recording. Click one to loop it."), suggestedList);
   const same = (a, b) => a && b && Math.abs(a.start - b.start) < 0.01 && Math.abs(a.end - b.end) < 0.01;
   function startLoop(section) {
     setLoop({ start: section.start, end: section.end }, true);
     go(section.start);
   }
+  function sectionButton(section, kind) {
+    const on = same(section, state.loop) && state.loopOn;
+    return h("button", { class: `section ${kind}`, "aria-pressed": String(on), title: `${clock(section.start)} to ${clock(section.end)}`,
+      onclick: () => (on ? setLoop(state.loop, false) : startLoop(section)) }, section.name);
+  }
+  // Those that are not saved yet.
+  const newOnes = () => suggested.filter((one) => !memory.sections.some((section) => same(section, one)));
   function drawSections() {
     const { sections } = memory;
     const current = sections.find((section) => same(section, state.loop));
+    const left = newOnes();
+    const focused = [suggestedList, sectionList].find((list) => list.contains(document.activeElement)) && document.activeElement.textContent;
+    suggestedList.replaceChildren(...left.map((section) => sectionButton(section, "guess")),
+      ...(left.length > 1 ? [h("button", { class: "quiet", onclick: () => changeSections([...sections, ...left]) }, "Save all")] : []));
+    suggestedControl.hidden = !left.length;
     sectionList.replaceChildren(
-      ...sections.map((section) => h("button", { class: "section", "aria-pressed": String(section === current && state.loopOn), title: `${clock(section.start)} to ${clock(section.end)}`,
-        onclick: () => (section === current && state.loopOn ? setLoop(state.loop, false) : startLoop(section)) }, section.name)),
+      ...sections.map((section) => sectionButton(section, "")),
       ...(current
         ? [h("button", { class: "quiet", onclick: () => rename(current) }, "Rename"), h("button", { class: "quiet", onclick: () => remove(current) }, "Remove")]
         : state.loop ? [h("button", { onclick: addSection }, "Save this loop")]
           : sections.length ? [] : [h("span", { class: "loop-text" }, "Mark a loop, then save it here under a name")]));
+    // Whoever uses the keyboard stays on the button they pressed.
+    if (focused) [...sectionList.children, ...suggestedList.children].find((button) => button.textContent === focused)?.focus();
   }
   async function changeSections(sections) {
     try {
@@ -321,7 +339,7 @@ export async function songPage(base, session, { own }) {
   }
   async function addSection() {
     const { start, end } = state.loop;
-    const name = await askDialog("Save this loop", `Name for ${clock(start)} to ${clock(end)}`, `Section ${memory.sections.length + 1}`, "Save");
+    const name = await askDialog("Save this loop", `Name for ${clock(start)} to ${clock(end)}`, suggested.find((one) => same(one, state.loop))?.name ?? `Section ${memory.sections.length + 1}`, "Save");
     if (name) await changeSections([...memory.sections, { name, start, end }]);
   }
   async function rename(section) {
@@ -582,6 +600,13 @@ export async function songPage(base, session, { own }) {
   };
   drawKeep();
 
+  const title = h("h1", { class: "song-title" }, job.title);
+  const editButton = h("button", { onclick: async () => {
+    if (!(await editSong(job))) return;
+    document.title = document.title.replace(title.textContent, () => job.title);
+    title.textContent = job.title;
+  } }, "Edit");
+
   const chordsControl = chords && h("div", { class: "control" }, h("div", { class: "row between" }, chordsTitle, correct), chords.element, editor?.element);
   const settings = h("div", { class: "settings" },
     control("Speed", speed, speedValue),
@@ -594,15 +619,16 @@ export async function songPage(base, session, { own }) {
       h("button", { title: "Double the tempo", onclick: () => setTempo(state.bpm * 2) }, "×2"), h("button", { title: "Tap along (T)", onclick: tap }, "Tap")),
     control("Repeat", loopButton, h("button", { title: "Start the loop here ([)", onclick: markStart }, "Start"), h("button", { title: "End the loop here (])", onclick: markEnd }, "End"), loopText),
     control("Sections", sectionList),
+    suggestedControl,
     control("Speed trainer", trainerButton, "from", trainerFields.from, "% to", trainerFields.to, "%, adding", trainerFields.step, "% every", trainerFields.every, "times", trainerText));
   const saving = h("div", {}, exportButton, h("label", { class: "check" }, exportLoop, h("span", {}, "Only the loop")),
     h("small", {}, "A WAV with your volumes, speed, key, count-in and metronome, and the take that you chose"));
   const locked = [seek, chordsControl, settings, surface, saving].filter(Boolean);
 
   const elements = [
-    session.user && h("a", { class: "back", href: "#/" }, "Your songs"),
-    h("div", { class: "title-row" }, h("h1", { class: "song-title" }, job.title),
-      own ? h("div", { class: "row" }, keepText, canKeep(job, session.limits) && keepButton, session.sharing !== "off" && shareButton)
+    session.user && h("div", { class: "row between" }, h("a", { class: "back", href: setlist ? `#/set/${setlist.id}` : "#/" }, setlist ? setlist.name : "Your songs"), bar),
+    h("div", { class: "title-row" }, title,
+      own ? h("div", { class: "row" }, keepText, canKeep(job, session.limits) && keepButton, session.sharing !== "off" && shareButton, editButton)
         : h("span", { class: "shared-note" }, "Shared with you")),
     h("section", { class: "deck", "aria-label": "Player" },
       h("div", { class: "transport" }, playButton, h("div", { class: "where" }, time, seek)),

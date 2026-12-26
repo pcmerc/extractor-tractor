@@ -148,6 +148,7 @@ func (s *Server) routes(assets fs.FS) http.Handler {
 	mux.HandleFunc("GET /api/jobs", s.signedIn(s.getJobs))
 	mux.HandleFunc("POST /api/jobs", s.signedIn(s.postJob))
 	mux.HandleFunc("GET /api/jobs/{id}", s.getJob(s.ownJob, true))
+	mux.HandleFunc("PATCH /api/jobs/{id}", s.signedIn(s.patchJob))
 	mux.HandleFunc("DELETE /api/jobs/{id}", s.signedIn(s.deleteJob))
 	mux.HandleFunc("PUT /api/jobs/{id}/keep", s.signedIn(s.putKeep))
 	mux.HandleFunc("DELETE /api/jobs/{id}/keep", s.signedIn(s.deleteKeep))
@@ -157,6 +158,10 @@ func (s *Server) routes(assets fs.FS) http.Handler {
 	mux.HandleFunc("GET /api/jobs/{id}/archive", s.getArchive(s.ownJob))
 	mux.HandleFunc("PATCH /api/jobs/{id}/practice", s.signedIn(s.patchPractice))
 	mux.HandleFunc("POST /api/jobs/{id}/coach", s.signedIn(s.postCoach))
+	mux.HandleFunc("GET /api/setlists", s.signedIn(s.getSetlists))
+	mux.HandleFunc("POST /api/setlists", s.signedIn(s.postSetlist))
+	mux.HandleFunc("PUT /api/setlists/{id}", s.signedIn(s.putSetlist))
+	mux.HandleFunc("DELETE /api/setlists/{id}", s.signedIn(s.deleteSetlist))
 
 	if s.config.Sharing != SharingOff {
 		mux.HandleFunc("POST /api/jobs/{id}/share", s.signedIn(s.postShare))

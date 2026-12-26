@@ -124,7 +124,7 @@ func separateOne(ctx context.Context, separator engine.Backend, file, out string
 			chords = "; kept the " + chordSheet + " that was there"
 		} else {
 			path := filepath.Join(partial, chordSheet)
-			if err := os.WriteFile(path, []byte(music.Sheet(*result.Key, result.Chords, instrument)), 0o644); err != nil {
+			if err := os.WriteFile(path, []byte(music.Sheet(*result.Key, result.Chords, result.Sections, instrument)), 0o644); err != nil {
 				return err
 			}
 			if err := os.Rename(path, sheet); err != nil {

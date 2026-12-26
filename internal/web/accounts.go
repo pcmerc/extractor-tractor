@@ -83,6 +83,7 @@ type sessionInfo struct {
 	Limits       struct {
 		UploadMB int `json:"upload_mb"`
 		Minutes  int `json:"minutes"`
+		Active   int `json:"active"`
 		Daily    int `json:"daily"`
 		Stored   int `json:"stored"`
 		Kept     int `json:"kept"`
@@ -98,6 +99,7 @@ func (s *Server) sessionInfo(user string) sessionInfo {
 	}
 	info.Limits.UploadMB = int(s.config.MaxUpload >> 20)
 	info.Limits.Minutes = int(s.config.MaxDuration.Minutes())
+	info.Limits.Active = s.config.Quota.Active
 	info.Limits.Daily = s.config.Quota.Daily
 	info.Limits.Stored = s.config.Quota.Stored
 	info.Limits.Kept = s.config.Quota.Kept

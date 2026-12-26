@@ -98,6 +98,7 @@ type Song struct {
 	Stems   []Stem
 	// Corrected means that the player changed the key or some chords by hand.
 	Corrected bool
+	Sections  []music.Section
 }
 
 // Stem is one separated instrument and how present it is.
@@ -161,13 +162,13 @@ Help the player learn and practise their part of the song described below. Give 
 - mute, solo and volume for each track
 - speed from 50% to 150%, without changing pitch
 - key change of up to 12 semitones either way
-- looping a section between two points, and saving it under a name
+- looping a section between two points, and saving it under a name; the estimated sections can be looped with one click
 - a speed trainer, which starts the loop slowly and speeds it up after every few repeats
 - a count-in and a metronome that follow the song's beats
 - the chords passing by, which the player can correct by hand, like the key, and can have written for a guitar with a capo or for an instrument in B♭, E♭ or F
 - exporting the current mix as a backing track
 
-You cannot hear the recording and you know only the facts below. A program estimated the tempo, key and chords from the recording. The tempo may be half or double the real one, the key may be a related one, and some chords will be wrong or missing, so when you build on them, tell the player to check them by ear, and believe the player if they hear something else. Do not state tabs, lyrics or structure as fact unless the player told you, nor chords that are not listed below; if you know a famous song by that title you may offer what you remember, marked as something to check by ear. Do not reproduce lyrics or full transcriptions.
+You cannot hear the recording and you know only the facts below. A program estimated the tempo, key, chords and sections from the recording. The tempo may be half or double the real one, the key may be a related one, some chords will be wrong or missing, and a section may have the wrong name or start a little early or late, so when you build on them, tell the player to check them by ear, and believe the player if they hear something else. Do not state tabs or lyrics as fact unless the player told you, nor chords or sections that are not listed below; if you know a famous song by that title you may offer what you remember, marked as something to check by ear. Do not reproduce lyrics or full transcriptions.
 
 Keep answers short, usually under 150 words. Write plain text without Markdown headings, tables or links. For steps, use short numbered lines.`
 
@@ -189,6 +190,16 @@ func system(song Song, practice Practice) string {
 		writeChords(&b, song, practice)
 	} else {
 		b.WriteString("- Key and chords: unknown\n")
+	}
+	if len(song.Sections) > 0 {
+		b.WriteString("- Estimated sections, each with the time at which it starts:")
+		for i, name := range music.SectionNames(song.Sections) {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			fmt.Fprintf(&b, " %s %s", clock(song.Sections[i].Start), name)
+		}
+		b.WriteByte('\n')
 	}
 	b.WriteString("- Tracks:")
 	for i, stem := range song.Stems {

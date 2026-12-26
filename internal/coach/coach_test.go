@@ -220,6 +220,14 @@ func TestChordsInPrompt(t *testing.T) {
 		long.Chords = append(long.Chords, []music.Chord{{Root: 9, Kind: music.Min}, {Root: 5, Kind: music.Maj}, {Kind: music.Silent}}[i%3])
 		long.Chords[i].Start = float64(i * 2)
 	}
+	sections := song
+	sections.Sections = []music.Section{{Start: 0, Kind: music.Intro}, {Start: 12.9, Kind: music.Chorus}, {Start: 75, Kind: music.Chorus}}
+	if got := system(sections, Practice{Speed: 1}); !strings.Contains(got, "- Estimated sections, each with the time at which it starts: 0:00 Intro, 0:12 Chorus a, 1:15 Chorus b\n") {
+		t.Errorf("sections: %s", got[len(instructions):])
+	}
+	if strings.Contains(system(song, Practice{Speed: 1}), "Estimated sections") {
+		t.Error("a song without sections has some")
+	}
 	corrected := long
 	corrected.Chords, corrected.Corrected = long.Chords[:2], true
 	if got := system(corrected, Practice{Speed: 1}); !strings.Contains(got, "corrected the key or some of the chords by hand") ||

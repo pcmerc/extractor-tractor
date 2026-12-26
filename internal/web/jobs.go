@@ -55,6 +55,8 @@ type jobView struct {
 	// Only when one song is asked for, because they are long.
 	Beats  []float64     `json:"beats,omitempty"`
 	Chords []music.Chord `json:"chords,omitempty"`
+	// The sections as the engine sees them; those of the owner are in Practice.
+	Suggested []music.Section `json:"suggested,omitempty"`
 	// Whether the owner changed the key or the chords, and the number to send
 	// along with the next change.
 	Corrected     bool  `json:"corrected,omitempty"`
@@ -189,6 +191,7 @@ func (s *Server) getJob(source jobSource, own bool) http.HandlerFunc {
 			return
 		}
 		view.Beats, view.Chords, view.Corrected, view.ChordsVersion = job.Result.Beats, job.Chords, job.Corrected, job.HarmonyVersion
+		view.Suggested = job.Result.Sections
 		// Behind a link, nobody learns how the owner practises.
 		if own && job.State == store.Done {
 			if view.Practice, err = s.practice(r, job); err != nil {
@@ -223,7 +226,7 @@ func cleanTitle(name string) string {
 	if ext := filepath.Ext(name); len(ext) > 1 && len(ext) <= 5 {
 		name = strings.TrimSuffix(name, ext)
 	}
-	if name = cleanText(name, 120); name == "" {
+	if name = cleanText(name, maxTitle); name == "" {
 		return "Untitled"
 	}
 	return name
@@ -261,12 +264,18 @@ var quotaMessages = map[string]string{
 	"kept":   "You already keep as many songs as you can. Stop keeping another one first.",
 	"daily":  "You've used today's allowance. It resets at midnight UTC.",
 	"queue":  "The server has too many songs waiting. Try again later.",
+
+	"setlists": "You have as many setlists as you can. Delete another one first.",
 }
 
 func (s *Server) quotaOr(w http.ResponseWriter, r *http.Request, err error) {
 	var quota *store.QuotaError
 	if errors.As(err, &quota) {
-		httpx.Error(w, http.StatusTooManyRequests, "quota", quotaMessages[quota.Limit])
+		code := "quota"
+		if quota.Limit == "active" || quota.Limit == "queue" {
+			code = "busy" // passes by itself, so the page can wait for it
+		}
+		httpx.Error(w, http.StatusTooManyRequests, code, quotaMessages[quota.Limit])
 		return
 	}
 	internal(w, r, err)
@@ -287,7 +296,7 @@ func (s *Server) postJob(w http.ResponseWriter, r *http.Request, user store.User
 		return
 	}
 	if !s.uploads.start(user.ID) {
-		httpx.Error(w, http.StatusTooManyRequests, "quota", "Another upload of yours is still running.")
+		httpx.Error(w, http.StatusTooManyRequests, "busy", "Another upload of yours is still running.")
 		return
 	}
 	defer s.uploads.done(user.ID)
@@ -472,7 +481,7 @@ func (s *Server) postCoach(w http.ResponseWriter, r *http.Request, user store.Us
 		badRequest(w, "That request could not be read.")
 		return
 	}
-	song := coach.Song{Title: job.Title, Seconds: job.Result.Seconds, BPM: job.Result.BPM, Key: job.Key, Chords: job.Chords, Corrected: job.Corrected}
+	song := coach.Song{Title: job.Title, Seconds: job.Result.Seconds, BPM: job.Result.BPM, Key: job.Key, Chords: job.Chords, Corrected: job.Corrected, Sections: job.Result.Sections}
 	for _, stem := range job.Result.Stems {
 		song.Stems = append(song.Stems, coach.Stem{Name: stem.Name, LevelDB: stem.LevelDB})
 	}

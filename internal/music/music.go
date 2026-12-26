@@ -119,8 +119,9 @@ func (i Instrument) String() string {
 	return "any instrument that reads what it sounds"
 }
 
-// Sheet lists the chords of a song with their times, as plain text.
-func Sheet(key Key, chords []Chord, instrument Instrument) string {
+// Sheet lists the chords of a song with their times, section by section if there
+// are any, as plain text.
+func Sheet(key Key, chords []Chord, sections []Section, instrument Instrument) string {
 	written := instrument.Written()
 	shown := key.Up(written)
 	var b strings.Builder
@@ -128,11 +129,40 @@ func Sheet(key Key, chords []Chord, instrument Instrument) string {
 	if instrument != "" {
 		fmt.Fprintf(&b, "Written for %s. The song sounds in %s.\n", instrument, key)
 	}
-	b.WriteString("Key and chords are estimates. Check them by ear.\n\n")
-	for _, chord := range chords {
+	what := "Key and chords"
+	if len(sections) > 0 {
+		what = "Key, chords and sections"
+	}
+	fmt.Fprintf(&b, "%s are estimates. Check them by ear.\n", what)
+	names, next := SectionNames(sections), 0
+	if len(sections) == 0 {
+		b.WriteByte('\n')
+	}
+	for _, chord := range splitChords(chords, sections) {
+		for ; next < len(sections) && sections[next].Start <= chord.Start+atOnce; next++ {
+			fmt.Fprintf(&b, "\n%s\n", names[next])
+		}
 		fmt.Fprintf(&b, "%3d:%04.1f  %s\n", int(chord.Start)/60, chord.Start-float64(int(chord.Start)/60*60), shown.Name(chord.Up(written)))
 	}
 	return b.String()
+}
+
+// atOnce is how many seconds apart a chord and a section may start to count as
+// starting together.
+const atOnce = 0.5
+
+// splitChords starts a chord again where a section begins in the middle of it.
+func splitChords(chords []Chord, sections []Section) []Chord {
+	var split []Chord
+	for i, chord := range chords {
+		split = append(split, chord)
+		for _, section := range sections {
+			if section.Start > chord.Start+atOnce && (i+1 == len(chords) || section.Start < chords[i+1].Start-atOnce) {
+				split = append(split, Chord{section.Start, chord.Root, chord.Kind})
+			}
+		}
+	}
+	return split
 }
 
 var (

@@ -292,6 +292,94 @@ func TestHarmony(t *testing.T) {
 	}
 }
 
+func TestSetlists(t *testing.T) {
+	s, ctx := open(t), t.Context()
+	alice, bob := addUser(t, s, "alice"), addUser(t, s, "bob")
+	add := func(user User, id string) {
+		t.Helper()
+		if _, err := s.CreateJob(ctx, id, user.ID, "Song", "6stem", generous); err != nil {
+			t.Fatal(err)
+		}
+		s.NextJob(ctx)
+		if err := s.FinishJob(ctx, id, engine.Result{}, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, id := range []string{"a1", "a2", "a3"} {
+		add(alice, id)
+	}
+	add(bob, "b1")
+	if _, err := s.CreateJob(ctx, "waiting", alice.ID, "Song", "6stem", generous); err != nil {
+		t.Fatal(err)
+	}
+
+	// Only the user's own finished songs get in, each once.
+	gig, err := s.CreateSetlist(ctx, alice.ID, "gig", "Gig", []string{"a2", "b1", "a1", "waiting", "gone", "a2"}, 2)
+	if err != nil || !slices.Equal(gig.Songs, []string{"a2", "a1"}) {
+		t.Fatal(gig, err)
+	}
+	if _, err := s.CreateSetlist(ctx, alice.ID, "empty", "Empty", nil, 2); err != nil {
+		t.Fatal(err)
+	}
+	var quota *QuotaError
+	if _, err := s.CreateSetlist(ctx, alice.ID, "more", "More", nil, 2); !errors.As(err, &quota) || quota.Limit != "setlists" {
+		t.Errorf("one too many: %v", err)
+	}
+	saved, err := s.SaveSetlist(ctx, alice.ID, "gig", gig.Version, "Friday", []string{"a3", "a1", "a2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SaveSetlist(ctx, alice.ID, "gig", gig.Version, "Old", nil); !errors.Is(err, ErrChanged) {
+		t.Errorf("change of an old version: %v", err)
+	}
+	if _, err := s.SaveSetlist(ctx, bob.ID, "gig", saved.Version, "Mine", nil); !errors.Is(err, ErrNotFound) {
+		t.Errorf("someone else's setlist: %v", err)
+	}
+	if err := s.DeleteSetlist(ctx, bob.ID, "gig"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("delete someone else's setlist: %v", err)
+	}
+	if lists, _ := s.Setlists(ctx, bob.ID); len(lists) != 0 {
+		t.Errorf("bob sees %v", lists)
+	}
+
+	// A deleted song leaves the setlist, a deleted setlist leaves the songs.
+	s.DeleteJob(ctx, alice.ID, "a1")
+	want := []Setlist{{"gig", "Friday", []string{"a3", "a2"}, 2}, {"empty", "Empty", []string{}, 1}}
+	slices.SortFunc(want, func(a, b Setlist) int { return strings.Compare(a.ID, b.ID) })
+	lists, err := s.Setlists(ctx, alice.ID)
+	slices.SortFunc(lists, func(a, b Setlist) int { return strings.Compare(a.ID, b.ID) })
+	if err != nil || !reflect.DeepEqual(lists, want) {
+		t.Errorf("got %v, %v", lists, err)
+	}
+	if err := s.DeleteSetlist(ctx, alice.ID, "gig"); err != nil {
+		t.Error(err)
+	}
+	if jobs, _ := s.Jobs(ctx, alice.ID); len(jobs) != 3 {
+		t.Errorf("%d songs left, want 3", len(jobs))
+	}
+	if _, err := s.DeleteUser(ctx, alice.ID); err != nil {
+		t.Error(err)
+	}
+	if lists, _ := s.Setlists(ctx, alice.ID); len(lists) != 0 {
+		t.Error("setlists outlived their user")
+	}
+}
+
+func TestRename(t *testing.T) {
+	s, ctx := open(t), t.Context()
+	alice, bob := addUser(t, s, "alice"), addUser(t, s, "bob")
+	s.CreateJob(ctx, "a1", alice.ID, "track01", "6stem", generous)
+	if err := s.RenameJob(ctx, bob.ID, "a1", "Mine"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("someone else's song: %v", err)
+	}
+	if err := s.RenameJob(ctx, alice.ID, "a1", "Blue Moon"); err != nil {
+		t.Error(err)
+	}
+	if job, _ := s.Job(ctx, alice.ID, "a1"); job.Title != "Blue Moon" {
+		t.Errorf("title is %q", job.Title)
+	}
+}
+
 func TestJobsBelongToTheirUser(t *testing.T) {
 	s, ctx := open(t), t.Context()
 	alice, bob := addUser(t, s, "alice"), addUser(t, s, "bob")
