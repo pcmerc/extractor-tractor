@@ -32,6 +32,7 @@ Usage:
 On your own files:
   separate FILE...    split songs into tracks
   mix FOLDER          make a backing track from separated tracks
+  guitars FOLDER      split the guitar track into lead and rhythm, at an outside service
 
 Web application:
   serve               run the web application
@@ -58,7 +59,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	commands := map[string]func(context.Context, []string) error{
-		"separate": cmdSeparate, "mix": cmdMix, "serve": cmdServe, "engine": cmdEngine,
+		"separate": cmdSeparate, "mix": cmdMix, "guitars": cmdGuitars, "serve": cmdServe, "engine": cmdEngine,
 		"setup": cmdSetup, "doctor": cmdDoctor, "user": cmdUser, "invite": cmdInvite, "health": cmdHealth,
 	}
 	name := ""

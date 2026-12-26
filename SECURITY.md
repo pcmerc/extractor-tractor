@@ -75,6 +75,24 @@ as if it were already taken over.
   model. It has no tools and no access to anything, so the worst result is a
   strange answer to the person who asked. Answers are shown as plain text.
 
+## Guitar tracks for Music.AI
+
+- It is off until the operator turns it on. After that, nothing is sent until a user
+  starts it for one of their own songs. Only that song's guitar track goes out, without
+  its title or the user's name.
+- Every user brings a key of their own. The server encrypts it (AES-256-GCM) into a
+  cookie, and keeps no copy: not in the database, in files or in logs. It holds the key
+  in memory while it works for that user. The cookie is of no use to another account,
+  can't be read by scripts, goes only to the addresses for this feature, and ends after
+  30 days, on signing out or with *Forget my key*. The secret that opens the cookies is
+  the file `cookie.key` in the data folder; deleting it and restarting makes all of them
+  useless. Somebody with that file and a user's cookie can read that user's key.
+- The program connects only to Music.AI and to the storage at Google that it uses, over
+  https, and follows no redirects. The key is sent to Music.AI's API only.
+- What comes back is treated like an upload: limited in size and opened only by the
+  engine, in ffmpeg's cage.
+- Attempts are limited per user and day, because each can cost that user money.
+
 ## Secrets
 
 Tokens and API keys are read from files, not from options or environment

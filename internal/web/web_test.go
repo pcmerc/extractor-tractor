@@ -277,11 +277,13 @@ func TestWholeJourney(t *testing.T) {
 	}
 	status, data, _ = alice.send("GET", base+"/archive", nil, nil)
 	archive, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
-	if status != http.StatusOK || err != nil || len(archive.File) != 6 {
+	if status != http.StatusOK || err != nil || len(archive.File) != 8 {
 		t.Fatalf("archive: %d %v", status, err)
 	}
 	for _, file := range archive.File {
-		if !filepath.IsLocal(file.Name) || strings.ContainsAny(file.Name, `/\<>`) {
+		// The only folder is one with a fixed name. The rest comes from the song's title.
+		name := strings.TrimPrefix(file.Name, "guitar parts/")
+		if !filepath.IsLocal(file.Name) || !filepath.IsLocal(name) || strings.ContainsAny(name, `/\<>`) {
 			t.Errorf("unsafe name in archive: %q", file.Name)
 		}
 	}
@@ -311,9 +313,10 @@ func TestWholeJourney(t *testing.T) {
 }
 
 func TestEveryPrivateRouteNeedsSignIn(t *testing.T) {
-	a := start(t, enginetest.New(t, enginetest.Works), nil)
+	a, _ := startWithService(t, enginetest.Works)
 	c := a.client()
 	for _, target := range []string{
+		"GET /api/musicai", "PUT /api/musicai/key", "DELETE /api/musicai/key", "POST /api/musicai/songs/x",
 		"GET /api/jobs", "POST /api/jobs?model=6stem", "GET /api/jobs/x", "DELETE /api/jobs/x", "GET /api/jobs/x/stems/drums.mp3",
 		"GET /api/jobs/x/archive", "PATCH /api/jobs/x/practice", "POST /api/jobs/x/coach", "POST /api/jobs/x/share", "DELETE /api/jobs/x/share",
 		"PATCH /api/jobs/x", "GET /api/setlists", "POST /api/setlists", "PUT /api/setlists/x", "DELETE /api/setlists/x",
@@ -389,7 +392,7 @@ func TestPractice(t *testing.T) {
 		"semitones":       settings(map[string]any{"semitones": 13}),
 		"track":           settings(map[string]any{"tracks": []any{map[string]any{"name": "<script>", "volume": 1}}}),
 		"volume":          settings(map[string]any{"tracks": []any{map[string]any{"name": "bass", "volume": 2}}}),
-		"many tracks":     settings(map[string]any{"tracks": slices.Repeat([]any{map[string]any{"name": "bass", "volume": 1}}, 7)}),
+		"many tracks":     settings(map[string]any{"tracks": slices.Repeat([]any{map[string]any{"name": "bass", "volume": 1}}, 9)}),
 		"loop":            settings(map[string]any{"loop": map[string]any{"start": 2, "end": 1}}),
 		"loop after end":  settings(map[string]any{"loop": map[string]any{"start": 2, "end": 100}}),
 		"loop on nothing": settings(map[string]any{"loop": nil}),

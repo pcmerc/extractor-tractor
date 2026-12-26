@@ -130,9 +130,10 @@ func (r *Remote) separate(ctx context.Context, req Request, progress func(Progre
 		return Result{}, fail(CodeFailed, "engine result: %w", err)
 	}
 
-	total := float64(len(req.Model.Stems) * len(req.Formats))
+	tracks := status.Result.tracks(req.Model)
+	total := float64(len(tracks) * len(req.Formats))
 	done := 0.0
-	for _, stem := range req.Model.Stems {
+	for _, stem := range tracks {
 		for _, format := range req.Formats {
 			progress(Progress{StageReceiving, done / total})
 			if err := r.fetch(ctx, path, stem, format, req); err != nil {

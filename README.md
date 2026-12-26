@@ -9,6 +9,8 @@ everything else, so that you can mute your own part and play along.
   export of your own backing track.
 - **Key and chords**, found in the recording and shown while the song plays, also
   for a guitar with a capo or a trumpet. You can correct them by hand.
+- **Two guitars apart**: many recordings have one guitar in the middle and another at
+  the sides, which can then be muted one by one.
 - **Suggested sections**: the likely verses and choruses, ready to loop.
 - **Setlists**, search and several uploads at once, for more than a few songs.
 - **Recording yourself** along with the band, to hear how it fits.
@@ -20,7 +22,9 @@ everything else, so that you can mute your own part and play along.
   model behind an OpenAI-compatible API, such as Ollama.
 
 The separation is done by [Demucs](https://github.com/adefossez/demucs), an AI
-model that runs on your own hardware. Recordings are never sent to anyone else.
+model that runs on your own hardware. Recordings are never sent to anyone else,
+with one exception that is off by default and that each user has to start: sending a
+guitar track to [Music.AI](#lead-and-rhythm-with-musicai).
 
 ## Command line
 
@@ -46,6 +50,10 @@ track without the guitar, a bit slower and two semitones lower:
 ```bash
 extractor-tractor mix -mute guitar -speed 0.8 -key -2 "My Song - stems"
 ```
+
+If the guitar track can be [split further](#two-guitars-apart), its parts are in the
+folder `guitar parts`. `mix` knows them too: `-mute guitar-middle` leaves the
+guitar at the sides.
 
 `-model` chooses what to split into:
 
@@ -230,6 +238,48 @@ minor were right 77% of the time, and the key in 131 of them. The same recording
 helped to tune the program, so expect a bit less. Songs with nothing but drums or
 voices get no chords.
 
+### Two guitars apart
+
+With the model `6stem`, the guitar track is split once more, by where it sounds: in
+the middle, or at the sides. Under *Guitar* in the player you choose between the whole
+track and these two, which add up to the whole track.
+
+This separates places, not players. Often the lead is in the middle and the rhythm at
+the sides, but not always. In a test with 43 rock songs that have a guitar:
+
+- 28 could be split. In about a third of those, the two parts clearly play different
+  things. In the others they are mostly one guitar that was recorded twice or has an
+  effect.
+- 15 could not, because the whole guitar sounds from the same place. The player says so.
+
+Songs from before version 0.7 have to be uploaded again for this.
+
+#### Lead and rhythm with Music.AI
+
+[Music.AI](https://music.ai/) is a paid service that isn't part of this program. Its
+module *Guitar Parts* is made for telling lead from rhythm guitar, wherever they sound.
+It is off unless the operator starts the web application with `serve -music-ai`, or sets
+`MUSIC_AI=true` in `.env`. Then every user can use it with an account of their own there:
+
+1. Buy credit at Music.AI. The module cost $0.10 per minute of music in December 2026.
+2. Make a workflow there with the module *Guitar Parts*, and name its outputs `lead`
+   and `rhythm`.
+3. Create an API key there. Then click *Lead and rhythm…* on the song's page.
+
+Only the guitar track of that song is sent, never the whole song or its title. When the
+result has arrived, the job at Music.AI is deleted. Whether that also deletes the guitar
+track they received isn't documented, and a job whose result never arrives stays there
+until you delete it. If something fails on the way back, *Lead and
+rhythm…* goes on with the same job, so you don't pay twice.
+
+On the command line, for a folder that `separate` made:
+
+```bash
+extractor-tractor guitars -key-file music-ai-key -workflow my-workflow "My Song - stems"
+```
+
+Without `-workflow` it lists your workflows and sends nothing.
+
 ### Suggested sections
 
 Click a suggestion, such as *Verse 1* or *Chorus 2*, to loop it. *Save this loop*
@@ -281,7 +331,7 @@ limits, such as upload size and songs per day, are options of `serve`; see
 **Accounts:** `extractor-tractor user` lists, blocks and deletes accounts and
 resets passwords. **Updates:** `docker compose pull`, then
 `docker compose up -d`. **Backups:** the volume `extractor-tractor_data` holds
-accounts and songs. **Disk space:** a song takes roughly 30 MB per minute. Kept
+accounts and songs. **Disk space:** a song takes roughly 30 to 60 MB per minute. Kept
 songs stay, so plan for up to `MAX_KEPT` songs per user. Uploads are refused when
 less than 5 GB is left.
 
@@ -355,6 +405,7 @@ python -m pytest worker
 | `internal/media`, `internal/sandbox` | ffmpeg, and the cage it runs in |
 | `internal/catalog` | the models, pinned by hash |
 | `internal/coach` | practice coach |
+| `internal/musicai` | lead and rhythm guitar from Music.AI |
 | `internal/music` | names of keys, chords and sections |
 | `worker` | the Python part that runs the model |
 

@@ -37,6 +37,7 @@ import numpy as np
 sys.path.append(str(Path(__file__).resolve().parent))
 
 import analyze  # noqa: E402
+import guitars  # noqa: E402
 import sections  # noqa: E402
 
 SAMPLE_RATE = 44100
@@ -291,7 +292,8 @@ def separate(job: Job) -> None:
         raise JobError("separation_failed", "model produced invalid samples")
 
     mix_rms = float(mix.square().mean().sqrt()) + 1e-12
-    peak = float(stems.abs().max())
+    parts, unsplit = guitar_parts(model.sources, stems, mix_rms)
+    peak = max(float(stems.abs().max()), *(float(np.abs(part).max()) for part in parts.values()), 0.0)
     gain = min(1.0, CEILING / peak) if peak > 0 else 1.0
     stems.mul_(gain)
 
@@ -315,6 +317,11 @@ def separate(job: Job) -> None:
             harmony += stem.mean(0).numpy()
         if name == "bass" and present:
             bass = stem.mean(0).numpy()
+    pieces = []
+    for name in list(parts):
+        part = parts.pop(name) * gain
+        pieces.append({"name": name, "level_db": level_db(float(np.sqrt(np.mean(part**2))))})
+        part.T.astype("<f4").tofile(job.out / f"{name}.f32")
     if rhythm is None:
         rhythm = analyze.find_beats(mix.mean(0).numpy(), SAMPLE_RATE)
     bpm, beats = rhythm or (None, [])
@@ -325,7 +332,7 @@ def separate(job: Job) -> None:
         notes = analyze.find_notes(harmony, bass, SAMPLE_RATE)
     key, chords = analyze.find_chords(harmony, notes, SAMPLE_RATE, beats)
     mono = ((name, stem.mean(0).numpy()) for name, stem in zip(model.sources, stems))
-    parts = sections.find_sections(mono, notes, SAMPLE_RATE, beats)
+    song = sections.find_sections(mono, notes, SAMPLE_RATE, beats)
 
     emit(
         "result",
@@ -336,8 +343,23 @@ def separate(job: Job) -> None:
         beats=beats,
         key=key,
         chords=chords,
-        sections=parts,
+        sections=song,
+        parts=pieces,
+        unsplit=unsplit,
     )
+
+
+def guitar_parts(sources: list[str], stems: Any, mix_rms: float) -> tuple[dict[str, np.ndarray], str]:
+    """Split the guitar, or say why not: "absent" or "narrow". See guitars.py."""
+    if "guitar" not in sources:
+        return {}, ""
+    guitar = stems[sources.index("guitar")].numpy()
+    if np.sqrt(np.mean(guitar**2)) < 10 ** (-30 / 20) * mix_rms:
+        return {}, "absent"
+    middle, sides = guitars.split_guitar(guitar)
+    if not guitars.is_wide(middle, sides, SAMPLE_RATE):
+        return {}, "narrow"
+    return {"guitar-middle": middle, "guitar-sides": sides}, ""
 
 
 def main() -> int:

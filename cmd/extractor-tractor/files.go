@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -70,6 +71,10 @@ func cmdSeparate(ctx context.Context, args []string) error {
 	return nil
 }
 
+// partsFolder is where the parts of the guitar track are. In a folder of their own,
+// nobody mixes them with the whole guitar by accident.
+const partsFolder = "guitar parts"
+
 // chordSheet is the file next to the tracks that lists the chords.
 const chordSheet = "chords.txt"
 
@@ -81,9 +86,15 @@ func separateOne(ctx context.Context, separator engine.Backend, file, out string
 	}
 	base := filepath.Base(file)
 	folder := filepath.Join(out, strings.TrimSuffix(base, filepath.Ext(base))+" - stems")
+	ext := "." + req.Formats[0].Ext
+	parts := []string{filepath.Join(partsFolder, engine.GuitarMiddle+ext), filepath.Join(partsFolder, engine.GuitarSides+ext)}
 	if !force {
+		names := []string{}
 		for _, stem := range req.Model.Stems {
-			path := filepath.Join(folder, stem+"."+req.Formats[0].Ext)
+			names = append(names, stem+ext)
+		}
+		for _, name := range append(names, parts...) {
+			path := filepath.Join(folder, name)
 			if _, err := os.Lstat(path); err == nil {
 				return fmt.Errorf("%s exists already; use -force to replace it", path)
 			}
@@ -115,6 +126,19 @@ func separateOne(ctx context.Context, separator engine.Backend, file, out string
 			return err
 		}
 	}
+	for _, name := range parts {
+		os.Remove(filepath.Join(folder, name)) // with -force, and perhaps from another version of the song
+	}
+	if len(result.Parts) > 0 {
+		if err := os.Mkdir(filepath.Join(folder, partsFolder), 0o755); err != nil && !errors.Is(err, os.ErrExist) {
+			return err
+		}
+		for _, name := range parts {
+			if err := os.Rename(filepath.Join(partial, filepath.Base(name)), filepath.Join(folder, name)); err != nil {
+				return err
+			}
+		}
+	}
 	chords := ""
 	if result.Key != nil && len(result.Chords) > 0 {
 		chords = "; chords are in " + chordSheet
@@ -140,6 +164,13 @@ func separateOne(ctx context.Context, separator engine.Backend, file, out string
 			note = "  (barely present; probably not in the song)"
 		}
 		fmt.Printf("  %s.%s%s\n", stem, req.Formats[0].Ext, note)
+	}
+	if len(result.Parts) > 0 {
+		for _, name := range parts {
+			fmt.Printf("  %s\n", name)
+		}
+	} else if result.Unsplit == engine.UnsplitNarrow {
+		fmt.Println("  the guitar track isn't split further: all of it sounds from the same place")
 	}
 	if result.BPM > 0 {
 		fmt.Printf("  about %.0f BPM\n", result.BPM)
@@ -186,9 +217,63 @@ func (s *statusLine) clear() {
 	}
 }
 
+// guitarSplits are the two ways to split the guitar track. The parts of each add up
+// to about the whole.
+var guitarSplits = [][]string{{engine.GuitarMiddle, engine.GuitarSides}, {engine.GuitarLead, engine.GuitarRhythm}}
+
+// choose returns the paths of what is to be mixed, from the tracks and the parts of
+// the guitar track that were found. Muting a part leaves the other one in place of
+// the whole guitar.
+func choose(found, parts map[string]string, muted, kept []string) ([]string, error) {
+	wanted := kept
+	if len(kept) == 0 {
+		for name := range found {
+			if !slices.Contains(muted, name) {
+				wanted = append(wanted, name)
+			}
+		}
+	}
+	isPart := func(name string) bool { return found[name] == "" }
+	used := 0
+	for _, split := range guitarSplits {
+		among := func(names []string) bool {
+			return slices.ContainsFunc(split, func(part string) bool { return isPart(part) && slices.Contains(names, part) })
+		}
+		if among(kept) {
+			used++
+		}
+		if !among(muted) {
+			continue
+		}
+		used++
+		i := slices.Index(wanted, "guitar")
+		if i < 0 {
+			continue // all of it is muted
+		}
+		wanted = slices.Delete(wanted, i, i+1)
+		for _, part := range split {
+			if parts[part] != "" && !slices.Contains(muted, part) {
+				wanted = append(wanted, part)
+			}
+		}
+	}
+	if used > 1 {
+		return nil, errors.New("use the parts of the guitar track from one way to split it: middle and sides, or lead and rhythm")
+	}
+	if used > 0 && slices.Contains(wanted, "guitar") {
+		return nil, errors.New("use the guitar track or a part of it, not both")
+	}
+	var paths []string
+	for _, name := range wanted {
+		paths = append(paths, cmp.Or(found[name], parts[name]))
+	}
+	slices.Sort(paths)
+	return slices.Compact(paths), nil
+}
+
 func cmdMix(ctx context.Context, args []string) error {
 	flags := newFlags("mix", "[options] FOLDER", "Make one backing track from a folder that \"separate\" created.")
-	mute := flags.String("mute", "", "tracks to leave out, such as `guitar,vocals`")
+	mute := flags.String("mute", "", "tracks to leave out, such as `guitar,vocals`, or a part of the guitar track, such as guitar-middle")
 	only := flags.String("only", "", "use just these tracks, such as `drums,bass`")
 	speed := flags.Float64("speed", 1, "playing speed from 0.25 to 4; the pitch stays the same")
 	key := flags.Float64("key", 0, "key change in `semitones`, from -12 to 12")
@@ -229,13 +314,22 @@ func cmdMix(ctx context.Context, args []string) error {
 	if len(found) == 0 {
 		return fmt.Errorf("no separated tracks in %s", folder)
 	}
+	parts := map[string]string{}
+	for _, name := range slices.Concat(guitarSplits...) {
+		for _, ext := range []string{"wav", "flac", "mp3"} {
+			path := filepath.Join(folder, partsFolder, name+"."+ext)
+			if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() && parts[name] == "" {
+				parts[name] = path
+			}
+		}
+	}
 	names := func(list string) ([]string, error) {
 		var names []string
 		for name := range strings.SplitSeq(list, ",") {
 			if name = strings.ToLower(strings.TrimSpace(name)); name == "" {
 				continue
 			}
-			if found[name] == "" {
+			if found[name] == "" && parts[name] == "" {
 				return nil, fmt.Errorf("there is no %q track in %s", name, folder)
 			}
 			names = append(names, name)
@@ -250,13 +344,10 @@ func cmdMix(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	var stems []string
-	for name, path := range found {
-		if !slices.Contains(muted, name) && (len(kept) == 0 || slices.Contains(kept, name)) {
-			stems = append(stems, path)
-		}
+	stems, err := choose(found, parts, muted, kept)
+	if err != nil {
+		return err
 	}
-	slices.Sort(stems)
 
 	target := *out
 	if target == "" {

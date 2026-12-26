@@ -82,6 +82,38 @@ def test_writes_every_stem_at_full_length(job):
     assert fractions == sorted(fractions) and fractions[-1] <= 1
 
 
+def test_splits_the_guitar(tmp_path):
+    """The stems of the tiny model are noise, so this looks at the function itself."""
+    import torch
+
+    from test_guitars import LEAD, RHYTHM
+
+    def parts(guitar, sources=("drums", "guitar"), mix_rms=0.1):
+        stems = torch.from_numpy(np.stack([np.zeros_like(guitar), guitar]).astype(np.float32))
+        return separate.guitar_parts(list(sources), stems, mix_rms)
+
+    both, unsplit = parts(RHYTHM + LEAD)
+    assert list(both) == ["guitar-middle", "guitar-sides"] and unsplit == ""
+    assert parts(np.stack([LEAD, LEAD])) == ({}, "narrow")
+    assert parts((RHYTHM + LEAD) / 1000) == ({}, "absent")
+    assert parts(RHYTHM + LEAD, sources=("drums", "bass")) == ({}, "")
+
+
+def test_writes_the_parts_of_the_guitar(job):
+    """Whatever the tiny model makes of the song, files and result must agree."""
+    song = np.random.default_rng(0).normal(0, 0.1, (2, 5 * RATE)) + clicks(np.arange(0.1, 5, 0.5), 5, noise=0.05)
+    Path(job["mix"]).write_bytes(song.T.astype("<f4").tobytes())
+    code, messages, errors = run(job)
+    assert code == 0, errors
+    result = messages[-1]
+    written = {path.stem: np.fromfile(path, "<f4") for path in Path(job["out"]).glob("*.f32")}
+    assert set(written) == set(SOURCES) | {part["name"] for part in result["parts"]}
+    assert bool(result["parts"]) != bool(result["unsplit"])
+    assert all(np.abs(samples).max() <= separate.CEILING + 1e-4 for samples in written.values())
+    if result["parts"]:
+        assert np.allclose(written["guitar-middle"] + written["guitar-sides"], written["guitar"], atol=1e-5)
+
+
 def test_refuses_weights_with_wrong_hash(job):
     with open(job["weights"][0]["path"], "ab") as file:
         file.write(b"\0")

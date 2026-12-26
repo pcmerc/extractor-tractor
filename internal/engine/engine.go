@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"time"
 
 	"github.com/pcmerc/extractor-tractor/internal/catalog"
@@ -17,7 +18,8 @@ import (
 // Backend turns one audio file into stems.
 type Backend interface {
 	// Separate writes one file per stem and format into req.OutDir, named
-	// "<stem>.<ext>". Failures are of type *Error, or the context's error.
+	// "<stem>.<ext>", and the same for the parts in the result. Failures are of
+	// type *Error, or the context's error.
 	Separate(ctx context.Context, req Request, progress func(Progress)) (Result, error)
 	// Check reports whether the backend is ready to work.
 	Check(ctx context.Context) error
@@ -64,6 +66,46 @@ type Result struct {
 	// Sections are an estimate too, and cover the whole song. There are none when
 	// the song is short, or the engine is an older one.
 	Sections []music.Section `json:"sections,omitempty"`
+	// Parts are what sounds in the middle and at the sides of the guitar track.
+	// They come together or not at all, and then Unsplit says why. It is empty
+	// for models without a guitar track, and for older engines.
+	Parts   []Stem `json:"parts,omitempty"`
+	Unsplit string `json:"unsplit,omitempty"`
+}
+
+// Names of the parts of the guitar track.
+const (
+	GuitarMiddle = "guitar-middle"
+	GuitarSides  = "guitar-sides"
+	// These come from elsewhere: see package musicai.
+	GuitarLead   = "guitar-lead"
+	GuitarRhythm = "guitar-rhythm"
+)
+
+// Reasons for Result.Unsplit.
+const (
+	UnsplitAbsent = "absent" // the song has hardly any guitar
+	UnsplitNarrow = "narrow" // all of it sounds from the same place
+)
+
+// Plain is a model that does nothing: its only stem is the whole recording,
+// which gets converted to the wanted formats. Users can't choose it.
+var Plain = catalog.Model{ID: "plain", Stems: []string{"track"}}
+
+func findModel(id string) (catalog.Model, bool) {
+	if id == Plain.ID {
+		return Plain, true
+	}
+	return catalog.Find(id)
+}
+
+// tracks lists what an engine writes: the stems and the parts.
+func (r Result) tracks(model catalog.Model) []string {
+	names := slices.Clone(model.Stems)
+	for _, part := range r.Parts {
+		names = append(names, part.Name)
+	}
+	return names
 }
 
 // maxSections is far more than any song has.
@@ -113,6 +155,15 @@ func (r Result) validate(model catalog.Model) error {
 			return errors.New("unexpected chord in result")
 		}
 		last = chord.Start
+	}
+	if n := len(r.Parts); n > 0 && (n != 2 || !model.HasStem("guitar") || r.Unsplit != "" || r.Parts[0].Name != GuitarMiddle || r.Parts[1].Name != GuitarSides ||
+		!finite(r.Parts[0].LevelDB, -200, 200) || !finite(r.Parts[1].LevelDB, -200, 200)) {
+		return errors.New("unexpected parts in result")
+	}
+	switch r.Unsplit {
+	case "", UnsplitAbsent, UnsplitNarrow:
+	default:
+		return errors.New("unexpected reason in result")
 	}
 	if len(r.Sections) > maxSections {
 		return errors.New("too many sections in result")

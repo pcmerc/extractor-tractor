@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -37,6 +38,8 @@ const (
 	Fails = "fails"
 	OOM   = "oom"
 	Lies  = "lies" // reports a stem that the model does not have
+	// Narrow can't split the guitar track.
+	Narrow = "narrow"
 	// These have a GPU, and the engine is allowed to use it.
 	GPU        = "gpu"
 	GPUCrashes = "gpu-crashes" // works on the processor only
@@ -98,8 +101,22 @@ func fake(mode string, args []string) int {
 		}
 		stems = append(stems, engine.Stem{Name: name, LevelDB: level})
 	}
+	var parts []engine.Stem
+	unsplit := ""
+	if slices.Contains(job.Sources, "guitar") {
+		if mode == Narrow {
+			unsplit = engine.UnsplitNarrow
+		} else {
+			for _, name := range []string{engine.GuitarMiddle, engine.GuitarSides} {
+				if os.WriteFile(filepath.Join(job.Out, name+".f32"), data, 0o600) != nil {
+					return 2
+				}
+				parts = append(parts, engine.Stem{Name: name, LevelDB: -9})
+			}
+		}
+	}
 	json.NewEncoder(os.Stdout).Encode(map[string]any{
-		"type": "result", "stems": stems, "bpm": 120, "first_beat": 0.25, "beats": []float64{0.25, 0.75, 1.25, 1.75, 2.25, 2.75},
+		"type": "result", "stems": stems, "parts": parts, "unsplit": unsplit, "bpm": 120, "first_beat": 0.25, "beats": []float64{0.25, 0.75, 1.25, 1.75, 2.25, 2.75},
 		"key": music.Key{Root: 9, Minor: true}, "chords": []music.Chord{{Start: 0, Root: 9, Kind: music.Min}, {Start: 1.25, Root: 5, Kind: music.Maj}},
 		"sections": []music.Section{{Start: 0, Kind: music.Intro}, {Start: 1, Kind: music.Verse}},
 	})

@@ -77,12 +77,12 @@ func TestSeparate(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if result.BPM != 120 || result.FirstBeat != 0.25 || len(result.Beats) != 6 || result.Key == nil || len(result.Chords) != 2 || len(result.Stems) != 6 || result.Seconds < 2.9 {
+			if result.BPM != 120 || result.FirstBeat != 0.25 || len(result.Beats) != 6 || result.Key == nil || len(result.Chords) != 2 || len(result.Stems) != 6 || len(result.Parts) != 2 || result.Seconds < 2.9 {
 				t.Errorf("unexpected result %+v", result)
 			}
 			entries, _ := os.ReadDir(req.OutDir)
-			if len(entries) != 12 {
-				t.Errorf("got %d files, want 12", len(entries))
+			if len(entries) != 16 {
+				t.Errorf("got %d files, want 16", len(entries))
 			}
 			for _, entry := range entries {
 				if info, _ := entry.Info(); info.Size() < 1000 {
@@ -93,6 +93,45 @@ func TestSeparate(t *testing.T) {
 				t.Errorf("too little progress: %v", stages)
 			}
 		})
+	}
+}
+
+// The guitar track of some songs can't be split, and models without one never say
+// anything about it.
+func TestUnsplitGuitar(t *testing.T) {
+	small, _ := catalog.Find("4stem")
+	for name, backend := range backends(t, enginetest.Narrow) {
+		req := request(t, enginetest.Song(t, "wav"))
+		if result, err := backend.Separate(t.Context(), req, func(engine.Progress) {}); err != nil || len(result.Parts) != 0 || result.Unsplit != engine.UnsplitNarrow {
+			t.Errorf("%s: %+v, %v", name, result, err)
+		}
+		req.Model, req.OutDir = small, t.TempDir()
+		if result, err := backend.Separate(t.Context(), req, func(engine.Progress) {}); err != nil || len(result.Parts) != 0 || result.Unsplit != "" {
+			t.Errorf("%s with 4 stems: %+v, %v", name, result, err)
+		}
+	}
+}
+
+// Converting a file needs no model, and doesn't wait for one.
+func TestPlain(t *testing.T) {
+	for name, backend := range backends(t, enginetest.Fails) {
+		req := request(t, enginetest.Song(t, "mp3"))
+		req.Model = engine.Plain
+		result, err := backend.Separate(t.Context(), req, func(engine.Progress) {})
+		if err != nil || result.Seconds < 2.9 {
+			t.Errorf("%s: %+v, %v", name, result, err)
+		}
+		for _, file := range []string{"track.flac", "track.mp3"} {
+			if info, err := os.Stat(filepath.Join(req.OutDir, file)); err != nil || info.Size() < 1000 {
+				t.Errorf("%s: %s is missing or too short: %v", name, file, err)
+			}
+		}
+		junk := filepath.Join(t.TempDir(), "junk")
+		os.WriteFile(junk, []byte("this is not music, sorry"), 0o600)
+		req.Input = junk
+		if _, err := backend.Separate(t.Context(), req, func(engine.Progress) {}); engine.Code(err) != engine.CodeUnsupported {
+			t.Errorf("%s: junk gave %v", name, err)
+		}
 	}
 }
 

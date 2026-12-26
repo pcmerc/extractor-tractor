@@ -5,6 +5,7 @@ package web
 
 import (
 	"context"
+	"crypto/cipher"
 	"embed"
 	"errors"
 	"fmt"
@@ -23,6 +24,7 @@ import (
 	"github.com/pcmerc/extractor-tractor/internal/coach"
 	"github.com/pcmerc/extractor-tractor/internal/engine"
 	"github.com/pcmerc/extractor-tractor/internal/httpx"
+	"github.com/pcmerc/extractor-tractor/internal/musicai"
 	"github.com/pcmerc/extractor-tractor/internal/store"
 )
 
@@ -56,7 +58,8 @@ type Config struct {
 	Parallel       int   // songs sent to the engine at once
 	MinFreeDisk    int64 // refuse uploads below this
 	Coach          *coach.Coach
-	CoachDaily     int // questions per user and day
+	CoachDaily     int             // questions per user and day
+	MusicAI        *musicai.Client // nil if users can't use it
 }
 
 // Server is the web application.
@@ -69,9 +72,11 @@ type Server struct {
 	dir     string // job files, one directory per job
 	handler http.Handler
 
-	perIP, signIn, signInUser, register, links *limiter
-	uploads, answers                           oneAtATime
-	wake                                       chan struct{}
+	perIP, signIn, signInUser, register, links, musicAI *limiter
+	uploads, answers, leading                           oneAtATime
+	wake                                                chan struct{}
+	leads                                               chan leadTask
+	seal                                                cipher.AEAD
 
 	mu       sync.Mutex
 	running  map[string]context.CancelFunc
@@ -111,11 +116,19 @@ func New(config Config, db *store.Store, backend engine.Backend) (*Server, error
 		signInUser: newLimiter(20, time.Minute),
 		register:   newLimiter(5, 10*time.Minute),
 		links:      newLimiter(100, 5*time.Second), // opening a song takes 7
+		musicAI:    newLimiter(20, 10*time.Second),
 		uploads:    oneAtATime{limit: 1},
 		answers:    oneAtATime{limit: 1},
+		leading:    oneAtATime{limit: 1},
 		wake:       make(chan struct{}, 1),
+		leads:      make(chan leadTask, 20),
 		running:    map[string]context.CancelFunc{},
 		progress:   map[string]engine.Progress{},
+	}
+	if config.MusicAI != nil {
+		if s.seal, err = openSeal(filepath.Join(config.DataDir, "cookie.key")); err != nil {
+			return nil, err
+		}
 	}
 	assets, err := fs.Sub(static, "static")
 	if err != nil {
@@ -163,6 +176,12 @@ func (s *Server) routes(assets fs.FS) http.Handler {
 	mux.HandleFunc("PUT /api/setlists/{id}", s.signedIn(s.putSetlist))
 	mux.HandleFunc("DELETE /api/setlists/{id}", s.signedIn(s.deleteSetlist))
 
+	if s.config.MusicAI != nil {
+		mux.HandleFunc("GET /api/musicai", s.signedIn(s.getMusicAI))
+		mux.HandleFunc("PUT /api/musicai/key", s.signedIn(s.putMusicAIKey))
+		mux.HandleFunc("DELETE /api/musicai/key", s.signedIn(s.deleteMusicAIKey))
+		mux.HandleFunc("POST /api/musicai/songs/{id}", s.signedIn(s.postLead))
+	}
 	if s.config.Sharing != SharingOff {
 		mux.HandleFunc("POST /api/jobs/{id}/share", s.signedIn(s.postShare))
 		mux.HandleFunc("DELETE /api/jobs/{id}/share", s.signedIn(s.deleteShare))
@@ -246,8 +265,16 @@ func (s *Server) Run(ctx context.Context) error {
 	if err := s.store.RequeueAll(ctx); err != nil {
 		return err
 	}
+	if err := s.store.InterruptLeads(ctx, musicai.CodeInterrupted); err != nil {
+		return err
+	}
 	s.sweep(ctx)
 	var wg sync.WaitGroup
+	if s.config.MusicAI != nil {
+		for range 3 { // they mostly wait for the service
+			wg.Go(func() { s.leadWork(ctx) })
+		}
+	}
 	for range max(s.config.Parallel, 1) {
 		wg.Go(func() { s.work(ctx) })
 	}
