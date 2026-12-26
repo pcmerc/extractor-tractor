@@ -250,25 +250,37 @@ def find_key(notes: np.ndarray) -> int:
     return int(np.argmax([np.corrcoef(profile, notes)[0, 1] for profile in profiles]))
 
 
-def find_chords(harmony: np.ndarray, bass: np.ndarray | None, rate: int, beats: list[float]) -> tuple[dict | None, list[dict]]:
-    """Return the key and the chords of a song, from mono audio.
+def find_notes(harmony: np.ndarray, bass: np.ndarray | None, rate: int) -> tuple[np.ndarray, np.ndarray, float] | None:
+    """Return how strongly each of the twelve notes sounds over time, from mono
+    audio: in the middle and high registers, in the low one, and how many rows
+    there are per second. Returns None if there is next to nothing to hear.
 
     `harmony` is everything but drums and voices. `bass` is the bass alone, if
-    there is one: its notes tell C major seven from E minor. Chords change on the
-    beat or half-way between two.
+    there is one: its notes tell C major seven from E minor.
+    """
+    if len(harmony) / rate < 4 or float(np.abs(harmony).max(initial=0)) < 1e-3:
+        return None
+    strengths, fps = note_strengths(harmony, rate)
+    low = strengths if bass is None else note_strengths(bass, rate)[0]
+    notes = np.arange(LOWEST, HIGHEST + 1)
+    upper = fold(strengths, np.clip((notes - 45) / 12, 0, 1) * np.clip((HIGHEST - notes) / 12, 0, 1))
+    return upper, fold(low, np.clip((57 - notes) / 12, 0, 1)), fps
+
+
+def find_chords(harmony: np.ndarray, notes: tuple[np.ndarray, np.ndarray, float] | None, rate: int, beats: list[float]) -> tuple[dict | None, list[dict]]:
+    """Return the key and the chords of a song.
+
+    `harmony` is the same audio that `notes` was found in, with find_notes. Chords
+    change on the beat or half-way between two.
 
     The key is {"root", "minor"} and each chord {"start", "root", "kind"}, where
     root 0 is C and kind is one of KINDS or "none". Where nothing is played there
     is no chord.
     """
-    seconds = len(harmony) / rate
-    if seconds < 4 or float(np.abs(harmony).max(initial=0)) < 1e-3:
+    if notes is None:
         return None, []
-    strengths, fps = note_strengths(harmony, rate)
-    low = strengths if bass is None else note_strengths(bass, rate)[0]
-    notes = np.arange(LOWEST, HIGHEST + 1)
-    upper = fold(strengths, np.clip((notes - 45) / 12, 0, 1) * np.clip((HIGHEST - notes) / 12, 0, 1))
-    lower = fold(low, np.clip((57 - notes) / 12, 0, 1))
+    upper, lower, fps = notes
+    seconds = len(harmony) / rate
 
     # One row per half beat, or per quarter of a second.
     if len(beats) > 3:

@@ -12,7 +12,8 @@ import (
 func TestValidate(t *testing.T) {
 	model, _ := catalog.Find("4stem")
 	result := func(change func(*Result)) Result {
-		r := Result{Seconds: 10, BPM: 120, Beats: []float64{0, 0.5, 1}, Key: &music.Key{Root: 11}, Chords: []music.Chord{{Start: 0, Kind: music.Maj}, {Start: 1, Root: 11, Kind: music.Silent}}}
+		r := Result{Seconds: 10, BPM: 120, Beats: []float64{0, 0.5, 1}, Key: &music.Key{Root: 11}, Chords: []music.Chord{{Start: 0, Kind: music.Maj}, {Start: 1, Root: 11, Kind: music.Silent}},
+			Sections: []music.Section{{Start: 0, Kind: music.Intro}, {Start: 5, Kind: music.Verse}}}
 		for _, name := range model.Stems {
 			r.Stems = append(r.Stems, Stem{Name: name, LevelDB: -3})
 		}
@@ -21,7 +22,7 @@ func TestValidate(t *testing.T) {
 	}
 	for name, change := range map[string]func(*Result){
 		"complete":           func(*Result) {},
-		"from an old engine": func(r *Result) { r.Beats, r.Key, r.Chords = nil, nil, nil },
+		"from an old engine": func(r *Result) { r.Beats, r.Key, r.Chords, r.Sections = nil, nil, nil, nil },
 	} {
 		if err := result(change).validate(model); err != nil {
 			t.Errorf("%s: %v", name, err)
@@ -37,8 +38,15 @@ func TestValidate(t *testing.T) {
 		"key":                func(r *Result) { r.Key.Root = 12 },
 		"root":               func(r *Result) { r.Chords[0].Root = -1 },
 		"kind":               func(r *Result) { r.Chords[0].Kind = "<script>" },
-		"chords at once":     func(r *Result) { r.Chords[1].Start = 0 },
-		"chord too late":     func(r *Result) { r.Chords[1].Start = 1e9 },
+		"kind of section":    func(r *Result) { r.Sections[0].Kind = "<b>" },
+		"too many sections": func(r *Result) {
+			for i := range maxSections {
+				r.Sections = append(r.Sections, music.Section{Start: 6 + float64(i), Kind: music.Verse})
+			}
+		},
+		"sections at once": func(r *Result) { r.Sections[1].Start = 0 },
+		"chords at once":   func(r *Result) { r.Chords[1].Start = 0 },
+		"chord too late":   func(r *Result) { r.Chords[1].Start = 1e9 },
 	} {
 		if err := result(change).validate(model); err == nil {
 			t.Errorf("%s: accepted", name)

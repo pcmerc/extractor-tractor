@@ -144,3 +144,30 @@ export function usualChords(chords, seconds) {
   });
   return found.sort((a, b) => b.total - a.total).map(({ root, kind }) => ({ root, kind }));
 }
+
+// --- Sections: {start, kind}, each until the next one starts.
+
+const sectionTitles = { intro: "Intro", verse: "Verse", chorus: "Chorus", bridge: "Bridge", instrumental: "Instrumental", outro: "Outro", part: "Part" };
+
+// 0, 1, ... as a, b, ..., z, aa, ab, ...
+const letters = (i) => (i < 0 ? "" : letters(Math.floor(i / 26) - 1) + String.fromCharCode(97 + (i % 26)));
+
+// Turns the sections that the engine found into ones to loop, {name, start, end}.
+// Those of the same kind are numbered: "Verse 1", "Chorus", "Verse 2". Neighbours of
+// the same kind belong together: "Verse 1a", "Verse 1b". Parts just count up.
+export function nameSections(sections, seconds) {
+  const runs = [];
+  sections.forEach((section, i) => {
+    const last = runs.at(-1);
+    if (last?.kind === section.kind && section.kind !== "part") last.members.push(i);
+    else runs.push({ kind: section.kind, members: [i] });
+  });
+  return runs.flatMap((run) => {
+    const alike = runs.filter((one) => one.kind === run.kind);
+    const number = alike.length > 1 ? alike.indexOf(run) + 1 : "";
+    return run.members.map((i, letter) => ({
+      name: [sectionTitles[run.kind] ?? "Part", `${number}${run.members.length > 1 ? letters(letter) : ""}`].filter(Boolean).join(" "),
+      start: sections[i].start, end: sections[i + 1]?.start ?? seconds,
+    }));
+  });
+}

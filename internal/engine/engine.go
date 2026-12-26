@@ -61,7 +61,13 @@ type Result struct {
 	// the engine is an older one. Both are estimates.
 	Key    *music.Key    `json:"key,omitempty"`
 	Chords []music.Chord `json:"chords,omitempty"`
+	// Sections are an estimate too, and cover the whole song. There are none when
+	// the song is short, or the engine is an older one.
+	Sections []music.Section `json:"sections,omitempty"`
 }
+
+// maxSections is far more than any song has.
+const maxSections = 1000
 
 // maxResult limits how much is read from another process or machine for one
 // result, in bytes. The beats and chords of an hour take about 200 KB.
@@ -107,6 +113,16 @@ func (r Result) validate(model catalog.Model) error {
 			return errors.New("unexpected chord in result")
 		}
 		last = chord.Start
+	}
+	if len(r.Sections) > maxSections {
+		return errors.New("too many sections in result")
+	}
+	last = -1
+	for _, section := range r.Sections {
+		if !section.Valid() || !finite(section.Start, 0, 86400) || section.Start <= last {
+			return errors.New("unexpected section in result")
+		}
+		last = section.Start
 	}
 	return nil
 }

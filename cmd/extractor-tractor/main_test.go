@@ -56,7 +56,7 @@ func TestSeparateOne(t *testing.T) {
 	if !slices.Equal(names, []string{"bass.flac", "chords.txt", "drums.flac", "other.flac", "vocals.flac"}) {
 		t.Errorf("got %q", names)
 	}
-	if sheet, _ := os.ReadFile(filepath.Join(folder, "chords.txt")); !strings.Contains(string(sheet), "Key: G minor") || !strings.Contains(string(sheet), "0:01.2  E♭\n") {
+	if sheet, _ := os.ReadFile(filepath.Join(folder, "chords.txt")); !strings.Contains(string(sheet), "Key: G minor") || !strings.Contains(string(sheet), "\nIntro\n  0:00.0  Gm\n\nVerse\n  0:01.2  E♭\n") {
 		t.Errorf("chords: %q", sheet)
 	}
 	if err := run(backend, false); err == nil {

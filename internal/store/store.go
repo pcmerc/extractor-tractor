@@ -100,6 +100,24 @@ CREATE TABLE IF NOT EXISTS corrections (
 	harmony TEXT NOT NULL
 ) STRICT, WITHOUT ROWID;
 
+-- Songs in the order in which their owner wants to play them. A song leaves its
+-- setlists when it is deleted.
+CREATE TABLE IF NOT EXISTS setlists (
+	id         TEXT PRIMARY KEY,
+	user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	name       TEXT NOT NULL,
+	version    INTEGER NOT NULL,
+	created_at INTEGER NOT NULL
+) STRICT, WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS setlists_user ON setlists(user_id);
+CREATE TABLE IF NOT EXISTS setlist_songs (
+	setlist_id TEXT NOT NULL REFERENCES setlists(id) ON DELETE CASCADE,
+	position   INTEGER NOT NULL,
+	job_id     TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+	PRIMARY KEY (setlist_id, job_id)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS setlist_songs_job ON setlist_songs(job_id);
+
 -- What each user has done today. Kept apart from jobs so that deleting a job
 -- does not give its quota back.
 CREATE TABLE IF NOT EXISTS usage (

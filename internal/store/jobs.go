@@ -210,6 +210,11 @@ func (s *Store) DeleteJob(ctx context.Context, userID int64, id string) error {
 	return changed(s.db.ExecContext(ctx, `DELETE FROM jobs WHERE id = ? AND user_id = ?`, id, userID))
 }
 
+// RenameJob changes the title of one of the user's own jobs.
+func (s *Store) RenameJob(ctx context.Context, userID int64, id, title string) error {
+	return changed(s.db.ExecContext(ctx, `UPDATE jobs SET title = ? WHERE id = ? AND user_id = ?`, title, id, userID))
+}
+
 // Keep exempts one of the user's own finished songs from expiry, as long as they
 // keep fewer than limit.
 func (s *Store) Keep(ctx context.Context, userID int64, id string, limit int) error {

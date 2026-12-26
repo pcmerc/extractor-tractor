@@ -9,6 +9,8 @@ everything else, so that you can mute your own part and play along.
   export of your own backing track.
 - **Key and chords**, found in the recording and shown while the song plays, also
   for a guitar with a capo or a trumpet. You can correct them by hand.
+- **Suggested sections**: the likely verses and choruses, ready to loop.
+- **Setlists**, search and several uploads at once, for more than a few songs.
 - **Recording yourself** along with the band, to hear how it fits.
 - **Sharing**: a private link that lets your bandmates open a song in the player
   and download its tracks.
@@ -145,7 +147,8 @@ Then open <http://localhost:8080>.
 ### Practising
 
 - **Sections:** drag across the tracks to loop a part, then save the loop under
-  a name. A click on the name takes you back to it.
+  a name. A click on the name takes you back to it. The program also
+  [suggests sections](#suggested-sections).
 - **Speed trainer:** plays the loop slowly and speeds it up by itself, for
   example from 70 to 100%, 5% faster after every second time.
 - **Metronome:** clicks on the beats that were found in the recording, so it
@@ -156,13 +159,27 @@ Then open <http://localhost:8080>.
   your own songs are stored with the song on the server. For songs that someone
   shared with you, they stay in your browser until you sign out.
 
-- **Keeping songs:** songs are deleted after a week, together with their sections,
-  settings and corrected chords. *Keep* in the list or on the song's page ends
-  that for a song, for up to 10 songs. *Stop keeping* gives it a week again.
+Songs that were separated by version 0.2 or older have no beats and chords, and
+those from before version 0.6 no suggested sections. Without beats, the metronome
+clicks evenly at the song's tempo, which can drift from the band. Upload such a
+song again to change that.
 
-Songs that were separated by version 0.2 or older have no beats and chords. The
-metronome then clicks evenly at their tempo, which can drift from the band;
-upload such a song again to change that.
+### Your songs
+
+- **Several at once:** choose or drop as many files as you like. They are sent one
+  by one, each as soon as there is room in the queue: by default, two songs per
+  user can wait or be separated at a time (`serve -max-active`). You can go to
+  other pages of the application meanwhile, but closing or reloading it ends the
+  uploads that are left.
+- **Finding a song:** with more than five songs, you can search by title or key and
+  change the order. *Edit* changes the title.
+- **Setlists** put songs in the order you play them. Each song's page then leads to
+  the one before and after it. A song can be in several setlists, and deleting a
+  setlist keeps its songs.
+- **Keeping songs:** songs are deleted after a week, together with their sections,
+  settings and corrected chords, and disappear from setlists. *Keep* in the list or
+  on the song's page ends that for a song, for up to 10 songs. *Keep them all* does
+  it for a setlist. *Stop keeping* gives a song a week again.
 
 ### Recording yourself
 
@@ -212,6 +229,23 @@ minor and seventh chords, and gives anything else the nearest of those names. Wi
 minor were right 77% of the time, and the key in 131 of them. The same recordings
 helped to tune the program, so expect a bit less. Songs with nothing but drums or
 voices get no chords.
+
+### Suggested sections
+
+Click a suggestion, such as *Verse 1* or *Chorus 2*, to loop it. *Save this loop*
+keeps it with your own sections, where you can rename it, and *Save all* does that
+for all of them. `chords.txt` has the sections as headings.
+
+The program looks for places where much changes, and takes for a chorus what comes
+back with the same words. Songs without vocals get *Part 1*, *Part 2* and so on, and
+very short ones nothing.
+
+These are guesses too. With 22 songs that weren't used to tune the program, and
+whose sections experts had marked ([SongFormBench](https://huggingface.co/datasets/ASLP-lab/SongFormBench)),
+the name was right 76% of the time, counting a pre-chorus as part of the verse. Of
+the places where a section starts, it found 79% within three seconds but only 44%
+within half a second, so a loop may begin a beat or a bar off. *Start* and *End* set
+it anew at the current position. The program also tends to cut long sections in two.
 
 ### On the internet
 
@@ -275,8 +309,8 @@ address for complaints.
 ## Practice coach
 
 Off by default. It answers questions about practising the song on the page. It
-receives the questions, the song's title, length, tempo, key, chords and tracks,
-and the player's settings, never the recording. The page tells users where the answers
+receives the questions, the song's title, length, tempo, key, chords, suggested
+sections and tracks, and the player's settings, never the recording. The page tells users where the answers
 come from.
 
 With Claude:
@@ -321,7 +355,7 @@ python -m pytest worker
 | `internal/media`, `internal/sandbox` | ffmpeg, and the cage it runs in |
 | `internal/catalog` | the models, pinned by hash |
 | `internal/coach` | practice coach |
-| `internal/music` | names of keys and chords |
+| `internal/music` | names of keys, chords and sections |
 | `worker` | the Python part that runs the model |
 
 [SECURITY.md](SECURITY.md) describes what is protected and how.

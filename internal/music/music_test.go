@@ -2,6 +2,7 @@ package music
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -28,9 +29,45 @@ func TestSheet(t *testing.T) {
 		"":      "Key: A minor\nKey and chords are estimates. Check them by ear.\n\n  0:00.0  Am\n  0:07.2  F\n  2:05.5  –\n",
 		"capo5": "Key: E minor\nWritten for a guitar with a capo on fret 5. The song sounds in A minor.\nKey and chords are estimates. Check them by ear.\n\n  0:00.0  Em\n  0:07.2  C\n  2:05.5  –\n",
 	} {
-		if got := Sheet(Key{9, true}, chords, instrument); got != want {
+		if got := Sheet(Key{9, true}, chords, nil, instrument); got != want {
 			t.Errorf("%s: got %q, want %q", instrument, got, want)
 		}
+	}
+}
+
+func TestSheetWithSections(t *testing.T) {
+	chords := []Chord{{0, 9, Min}, {7.25, 5, Maj}, {20, 0, Maj}}
+	// The verse starts with the F, the choruses in the middle of the C.
+	sections := []Section{{0, Intro}, {7.5, Verse}, {24, Chorus}, {30, Chorus}}
+	want := "Key: A minor\nKey, chords and sections are estimates. Check them by ear.\n\nIntro\n  0:00.0  Am\n\nVerse\n  0:07.2  F\n  0:20.0  C\n\nChorus a\n  0:24.0  C\n\nChorus b\n  0:30.0  C\n"
+	if got := Sheet(Key{9, true}, chords, sections, ""); got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+// The same examples as in internal/web/jstest/music.test.mjs.
+func TestSectionNames(t *testing.T) {
+	for kinds, want := range map[string]string{
+		"": "", "intro verse chorus outro": "Intro, Verse, Chorus, Outro",
+		"verse chorus verse chorus chorus": "Verse 1, Chorus 1, Verse 2, Chorus 2a, Chorus 2b",
+		"intro intro verse verse verse":    "Intro a, Intro b, Verse a, Verse b, Verse c",
+		"part part part":                   "Part 1, Part 2, Part 3",
+		"instrumental bridge instrumental": "Instrumental 1, Bridge, Instrumental 2",
+		strings.Repeat("outro ", 28):       "Outro a, Outro b, Outro c, Outro d, Outro e, Outro f, Outro g, Outro h, Outro i, Outro j, Outro k, Outro l, Outro m, Outro n, Outro o, Outro p, Outro q, Outro r, Outro s, Outro t, Outro u, Outro v, Outro w, Outro x, Outro y, Outro z, Outro aa, Outro ab",
+	} {
+		var sections []Section
+		for i, kind := range strings.Fields(kinds) {
+			sections = append(sections, Section{float64(i), kind})
+			if !sections[i].Valid() {
+				t.Errorf("%s is unknown", kind)
+			}
+		}
+		if got := strings.Join(SectionNames(sections), ", "); got != want {
+			t.Errorf("%s: got %q, want %q", kinds, got, want)
+		}
+	}
+	if (Section{0, "<b>"}).Valid() || (Section{}).Valid() {
+		t.Error("accepted unknown sections")
 	}
 }
 
