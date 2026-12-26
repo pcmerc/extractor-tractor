@@ -9,6 +9,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime/debug"
+	"syscall"
+	"unsafe"
 
 	"github.com/landlock-lsm/go-landlock/landlock"
 	"golang.org/x/sys/unix"
@@ -46,6 +49,7 @@ func MaybeRunChild() {
 }
 
 func runChild(encoded string) error {
+	debug.SetGCPercent(-1) // collecting garbage at the end could need memory; see execWithin
 	var spec Spec
 	if err := json.Unmarshal([]byte(encoded), &spec); err != nil {
 		return err
@@ -91,10 +95,33 @@ func runChild(encoded string) error {
 	if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
 		return fmt.Errorf("no_new_privs: %w", err)
 	}
-	// Last, because this Go process also has to live within it.
-	if err := unix.Setrlimit(unix.RLIMIT_AS, &unix.Rlimit{Cur: spec.MaxMemory, Max: spec.MaxMemory}); err != nil {
-		return fmt.Errorf("set memory limit: %w", err)
+	return execWithin(spec.MaxMemory, spec.Path, append([]string{filepath.Base(spec.Path)}, spec.Args...))
+}
+
+// execWithin limits the address space and becomes another program.
+//
+// Go reserves more address space than the limit may allow, so as soon as it is
+// set, this process crashes when the runtime wants any more. Everything is
+// therefore prepared first, and nothing happens between the two system calls.
+// unix.Exec would allocate.
+func execWithin(memory uint64, path string, args []string) error {
+	file, err := unix.BytePtrFromString(path)
+	if err != nil {
+		return err
 	}
-	argv := append([]string{filepath.Base(spec.Path)}, spec.Args...)
-	return fmt.Errorf("exec %s: %w", spec.Path, unix.Exec(spec.Path, argv, os.Environ()))
+	argv, err := syscall.SlicePtrFromStrings(args)
+	if err != nil {
+		return err
+	}
+	env, err := syscall.SlicePtrFromStrings(os.Environ())
+	if err != nil {
+		return err
+	}
+	limit := &unix.Rlimit{Cur: memory, Max: memory}
+	_, _, errno := unix.RawSyscall6(unix.SYS_PRLIMIT64, 0, unix.RLIMIT_AS, uintptr(unsafe.Pointer(limit)), 0, 0, 0)
+	if errno != 0 {
+		return fmt.Errorf("set memory limit: %w", errno)
+	}
+	_, _, errno = unix.RawSyscall(unix.SYS_EXECVE, uintptr(unsafe.Pointer(file)), uintptr(unsafe.Pointer(&argv[0])), uintptr(unsafe.Pointer(&env[0])))
+	return fmt.Errorf("exec %s: %w", path, errno)
 }

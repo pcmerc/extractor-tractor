@@ -5,6 +5,7 @@ package sandbox
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -78,8 +79,13 @@ func TestNoTCP(t *testing.T) {
 }
 
 func TestLimits(t *testing.T) {
-	if _, err := shell(t, t.TempDir(), "head -c 5000000 /dev/zero > big"); err == nil {
-		t.Error("file size limit did not apply")
+	// printf is part of bash and needs no device that the sandbox hides.
+	dir := t.TempDir()
+	if _, err := shell(t, dir, "printf '%*s' 5000000 '' > big"); err == nil {
+		t.Error("writing a big file succeeded")
+	}
+	if info, err := os.Stat(filepath.Join(dir, "big")); err != nil || info.Size() != 1<<20 {
+		t.Errorf("got %v, %v; want a file that was cut off at 1 MB", info, err)
 	}
 	start := time.Now()
 	if _, err := shell(t, t.TempDir(), "sleep 30 & sleep 30"); !errors.Is(err, ErrTimeout) {
@@ -95,5 +101,17 @@ func TestSecretsStayOutOfTheEnvironment(t *testing.T) {
 	out, err := shell(t, t.TempDir(), "env")
 	if err != nil || strings.Contains(out, "hunter2") {
 		t.Fatalf("got %q, %v", out, err)
+	}
+}
+
+func TestMemoryLimit(t *testing.T) {
+	if out, err := shell(t, t.TempDir(), "ulimit -v"); err != nil || out != "1048576\n" {
+		t.Errorf("got %q, %v; want the limit of 1 GB", out, err)
+	}
+	for megabytes, works := range map[int]bool{100: true, 1500: false} {
+		_, err := shell(t, t.TempDir(), fmt.Sprintf("printf -v x '%%*s' %d000000 ''; echo ${#x}", megabytes))
+		if (err == nil) != works || errors.Is(err, ErrTimeout) {
+			t.Errorf("using %d MB: got %v", megabytes, err)
+		}
 	}
 }
