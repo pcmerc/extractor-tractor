@@ -42,6 +42,26 @@ as if it were already taken over.
 
 - Passwords are hashed with Argon2id. Sessions and invites are random and stored
   only as hashes. Cookies are `Secure`, `HttpOnly` and `SameSite=Strict`.
+- Users can add a second step: a code from an authenticator app (TOTP) or a passkey
+  (WebAuthn), which can't be used on a fake site. After the password there is no session
+  yet, only a cookie that lasts five minutes and ten attempts. A code from an app works
+  once. After 100 wrong ones since the last right one, the app is locked and only a
+  recovery code or a passkey helps. The secrets of the apps are encrypted (AES-256-GCM)
+  with the file `secrets.key` in the data folder. A recovery code can take the place of
+  the second step, too.
+- Recovery codes (80 random bits) and links to a new password (256 bits) work once and are
+  stored only as hashes. Links in mails end after 30 minutes. Both set a new password
+  and sign the user out everywhere, but don't skip the second step. **A recovery code,
+  though, can do both, one after the other: whoever has two of them and the user name can
+  open the account.** The page says so when it shows them.
+- Asking for a link gets the same answer whether or not an account has the address. An
+  address counts only after somebody opened the link that was sent to it. The secret in
+  a link sits behind the `#`, so it doesn't reach proxies or logs.
+- Every change to how somebody signs in needs their password again, and turning on the
+  second step ends all other sessions. With a mail server, users hear about each change,
+  and when somebody has the right password but keeps failing at the second step.
+- The connection to the mail server is encrypted and its certificate checked, unless it is
+  on the same machine or you turn that off.
 - Requests that change something are refused when they come from another site.
 - The content security policy allows scripts, styles and connections from the
   site itself only. The pages never build HTML from text.
@@ -108,4 +128,6 @@ variables, where other programs could see them, and are never logged.
   replace it by deleting the token file and restarting.
 - The limits slow down a flood of requests but can't stop a large attack. Put a
   service for that in front if you expect one.
+- Whoever can read a user's mail can set a new password, if that user added their
+  address and has no second step.
 - User names are not secret: registration has to say when one is taken.

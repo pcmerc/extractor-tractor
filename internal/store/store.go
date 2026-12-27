@@ -171,7 +171,7 @@ func Open(ctx context.Context, dir string) (*Store, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(8)
-	if _, err := db.ExecContext(ctx, schema); err != nil {
+	if _, err := db.ExecContext(ctx, schema+securitySchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("open database: %w", err)
 	}
@@ -213,7 +213,7 @@ func changed(result sql.Result, err error) error {
 
 func isDuplicate(err error) bool {
 	var known *sqlite.Error
-	return errors.As(err, &known) && known.Code() == sqlitelib.SQLITE_CONSTRAINT_UNIQUE
+	return errors.As(err, &known) && (known.Code() == sqlitelib.SQLITE_CONSTRAINT_UNIQUE || known.Code() == sqlitelib.SQLITE_CONSTRAINT_PRIMARYKEY)
 }
 
 // --- Users ---------------------------------------------------------------
@@ -270,7 +270,11 @@ func (s *Store) UserByName(ctx context.Context, username string) (User, error) {
 
 // Users lists all accounts.
 func (s *Store) Users(ctx context.Context) ([]User, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+userColumns+` FROM users ORDER BY username`)
+	return s.users(ctx, `SELECT `+userColumns+` FROM users ORDER BY username`)
+}
+
+func (s *Store) users(ctx context.Context, query string, args ...any) ([]User, error) {
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -287,15 +291,18 @@ func (s *Store) Users(ctx context.Context) ([]User, error) {
 }
 
 // SetPassword changes a password and ends every session except keep, which may
-// be empty.
+// be empty. Sign-ins that are under way and links to a new password end too.
 func (s *Store) SetPassword(ctx context.Context, userID int64, passwordHash, keep string) error {
-	return s.tx(ctx, func(tx *sql.Tx) error {
-		if err := changed(tx.ExecContext(ctx, `UPDATE users SET password = ? WHERE id = ?`, passwordHash, userID)); err != nil {
-			return err
-		}
-		_, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = ? AND hash != ?`, userID, auth.HashSecret(keep))
+	return s.tx(ctx, func(tx *sql.Tx) error { return s.setPassword(ctx, tx, userID, passwordHash, keep) })
+}
+
+func (s *Store) setPassword(ctx context.Context, tx *sql.Tx, userID int64, passwordHash, keep string) error {
+	if err := changed(tx.ExecContext(ctx, `UPDATE users SET password = ? WHERE id = ?`, passwordHash, userID)); err != nil {
 		return err
-	})
+	}
+	_, err1 := tx.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = ? AND hash != ?`, userID, auth.HashSecret(keep))
+	_, err2 := tx.ExecContext(ctx, `DELETE FROM tokens WHERE user_id = ?`, userID)
+	return errors.Join(err1, err2)
 }
 
 // SetDisabled blocks or unblocks an account. Blocking ends its sessions.
@@ -304,8 +311,9 @@ func (s *Store) SetDisabled(ctx context.Context, userID int64, disabled bool) er
 		if err := changed(tx.ExecContext(ctx, `UPDATE users SET disabled = ? WHERE id = ?`, disabled, userID)); err != nil || !disabled {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = ?`, userID)
-		return err
+		_, err1 := tx.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = ?`, userID)
+		_, err2 := tx.ExecContext(ctx, `DELETE FROM tokens WHERE user_id = ?`, userID)
+		return errors.Join(err1, err2)
 	})
 }
 

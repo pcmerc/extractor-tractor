@@ -80,8 +80,10 @@ type sessionInfo struct {
 	Registration string          `json:"registration"`
 	Sharing      string          `json:"sharing"`
 	Models       []catalog.Model `json:"models"`
-	Coach        string          `json:"coach"`    // who answers; empty when off
-	MusicAI      float64         `json:"music_ai"` // its price per minute in dollars; zero when off
+	Coach        string          `json:"coach"`       // who answers; empty when off
+	MusicAI      float64         `json:"music_ai"`    // its price per minute in dollars; zero when off
+	Mail         bool            `json:"mail"`        // whether a link to a new password can come by mail
+	Recoverable  bool            `json:"recoverable"` // whether the user could get back in without the password
 	Limits       struct {
 		UploadMB int `json:"upload_mb"`
 		Minutes  int `json:"minutes"`
@@ -94,13 +96,22 @@ type sessionInfo struct {
 	} `json:"limits"`
 }
 
-func (s *Server) sessionInfo(user string) sessionInfo {
-	info := sessionInfo{User: user, Registration: s.config.Registration, Sharing: s.config.Sharing, Models: catalog.Models}
-	if s.config.Coach != nil && user != "" {
-		info.Coach = s.config.Coach.Where
-	}
-	if s.config.MusicAI != nil && user != "" {
-		info.MusicAI = musicai.PerMinute
+// sendSession tells the page who is signed in, if anybody is, and what there is.
+func (s *Server) sendSession(w http.ResponseWriter, r *http.Request, user store.User) {
+	info := sessionInfo{User: user.Username, Registration: s.config.Registration, Sharing: s.config.Sharing, Models: catalog.Models, Mail: s.config.Mail != nil}
+	if user.ID != 0 {
+		if s.config.Coach != nil {
+			info.Coach = s.config.Coach.Where
+		}
+		if s.config.MusicAI != nil {
+			info.MusicAI = musicai.PerMinute
+		}
+		security, err := s.store.Security(r.Context(), user.ID)
+		if err != nil {
+			internal(w, r, err)
+			return
+		}
+		info.Recoverable = security.Recoverable()
 	}
 	info.Limits.UploadMB = int(s.config.MaxUpload >> 20)
 	info.Limits.Minutes = int(s.config.MaxDuration.Minutes())
@@ -110,7 +121,7 @@ func (s *Server) sessionInfo(user string) sessionInfo {
 	info.Limits.Kept = s.config.Quota.Kept
 	info.Limits.KeepDays = int(s.config.Quota.KeepFor.Hours() / 24)
 	info.Limits.Password = auth.MinPassword
-	return info
+	httpx.JSON(w, http.StatusOK, info)
 }
 
 func (s *Server) getSession(w http.ResponseWriter, r *http.Request) {
@@ -119,7 +130,7 @@ func (s *Server) getSession(w http.ResponseWriter, r *http.Request) {
 		internal(w, r, err)
 		return
 	}
-	httpx.JSON(w, http.StatusOK, s.sessionInfo(user.Username))
+	s.sendSession(w, r, user)
 }
 
 func badRequest(w http.ResponseWriter, message string) {
@@ -216,7 +227,7 @@ func (s *Server) startSession(w http.ResponseWriter, r *http.Request, user store
 	}
 	s.setCookie(w, secret, store.SessionMax)
 	s.dropKey(w)
-	httpx.JSON(w, http.StatusOK, s.sessionInfo(user.Username))
+	s.sendSession(w, r, user)
 }
 
 func (s *Server) postLogin(w http.ResponseWriter, r *http.Request) {
@@ -251,6 +262,15 @@ func (s *Server) postLogin(w http.ResponseWriter, r *http.Request) {
 		slog.Warn("sign-in failed", "user", body.Username, "ip", ip)
 		// The same words whether or not the account exists.
 		httpx.Error(w, http.StatusUnauthorized, "wrong", "Wrong username or password.")
+		return
+	}
+	security, err := s.store.Security(r.Context(), user.ID)
+	if err != nil {
+		internal(w, r, err)
+		return
+	}
+	if security.SecondStep() {
+		s.askSecond(w, r, user, security)
 		return
 	}
 	slog.Info("signed in", "user", user.Username, "ip", ip)
@@ -330,6 +350,7 @@ func (s *Server) postPassword(w http.ResponseWriter, r *http.Request, user store
 		return
 	}
 	slog.Info("password changed", "user", user.Username)
+	s.tell(r.Context(), user, "The password of your account was changed.")
 	w.WriteHeader(http.StatusNoContent)
 }
 

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pcmerc/extractor-tractor/internal/auth"
 	"github.com/pcmerc/extractor-tractor/internal/engine"
 	"github.com/pcmerc/extractor-tractor/internal/music"
 )
@@ -135,11 +136,16 @@ func TestSecretsAreNotStored(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	token, _ := s.CreateToken(t.Context(), alice.ID, TokenReset, "", time.Hour)
+	codes, _ := s.NewRecoveryCodes(t.Context(), alice.ID, false)
+	secrets := append([]string{session, invite, link, token, auth.CleanCode(codes[0])}, codes...)
 	files, _ := filepath.Glob(filepath.Join(dir, "*"))
 	for _, path := range files {
 		data, _ := os.ReadFile(path)
-		if strings.Contains(string(data), session) || strings.Contains(string(data), invite) || strings.Contains(string(data), link) {
-			t.Errorf("%s contains a usable secret", path)
+		for _, secret := range secrets {
+			if strings.Contains(string(data), secret) {
+				t.Errorf("%s contains a usable secret", path)
+			}
 		}
 		if info, _ := os.Stat(path); info.Mode().Perm()&0o077 != 0 {
 			t.Errorf("%s has mode %v", path, info.Mode())

@@ -389,7 +389,8 @@ func (s *Store) Expire(ctx context.Context) ([]string, error) {
 	_, err1 := s.db.ExecContext(ctx, `DELETE FROM sessions WHERE seen_at < ? OR created_at < ?`, now.Add(-SessionIdle).Unix(), now.Add(-SessionMax).Unix())
 	_, err2 := s.db.ExecContext(ctx, `DELETE FROM invites WHERE expires_at < ?`, now.Add(-30*24*time.Hour).Unix())
 	_, err3 := s.db.ExecContext(ctx, `DELETE FROM usage WHERE day < ?`, s.day()-7)
-	return expired, errors.Join(err, err1, err2, err3)
+	_, err4 := s.db.ExecContext(ctx, `DELETE FROM tokens WHERE expires_at < ?`, now.Unix())
+	return expired, errors.Join(err, err1, err2, err3, err4)
 }
 
 // JobIDs lists every job, to find files that no longer belong to one.

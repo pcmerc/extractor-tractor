@@ -349,11 +349,36 @@ limits, such as upload size and songs per day, are options of `serve`; see
 `extractor-tractor serve -h`.
 
 **Accounts:** `extractor-tractor user` lists, blocks and deletes accounts and
-resets passwords. **Updates:** `docker compose pull`, then
+helps people who can't sign in. **Updates:** `docker compose pull`, then
 `docker compose up -d`. **Backups:** the volume `extractor-tractor_data` holds
-accounts and songs. **Disk space:** a song takes roughly 30 to 60 MB per minute. Kept
+accounts and songs. Keep the file `secrets.key` in it private: without it, nobody can sign
+in with an authenticator app. **Disk space:** a song takes roughly 30 to 60 MB per minute. Kept
 songs stay, so plan for up to `MAX_KEPT` songs per user. Uploads are refused when
 less than 5 GB is left.
+
+### Signing in
+
+Users look after their account under their name at the top of the page.
+
+- **Recovery codes** are the way back in after a forgotten password, and they need
+  nothing from you. Users make ten of them, each works once, and the page reminds
+  people who have none.
+- **A link by e-mail** needs a mail server. Users add their address, confirm it, and
+  can then ask for a link to a new password. They also hear when something about
+  their account changes. Set `MAIL_SERVER`, `MAIL_FROM` and `MAIL_PASSWORD_FILE` in
+  `.env`, or:
+
+  ```bash
+  extractor-tractor serve -mail-server smtp://user@mail.example.com:587 -mail-from "Stems <stems@example.com>" -mail-password-file mail-password
+  ```
+- **A second step** is up to each user: codes from an authenticator app, passkeys
+  (fingerprint, face, PIN or a security key), or both. A new password by code or
+  link doesn't skip it. Passkeys belong to the address of your site: after moving to
+  another domain, users need their app or a recovery code and make new ones.
+
+Somebody who has lost everything needs you. `extractor-tractor user password NAME` sets
+a new password, and `extractor-tractor user one-step NAME` turns their second step
+off. Make sure that it is really them who asks.
 
 ### Sharing songs
 
@@ -426,6 +451,7 @@ python -m pytest worker
 | `internal/catalog` | the models, pinned by hash |
 | `internal/coach` | practice coach |
 | `internal/musicai` | lead and rhythm guitar from Music.AI |
+| `internal/auth`, `internal/mail` | passwords, codes and passkeys; messages to users |
 | `internal/music` | names of keys, chords and sections |
 | `worker` | the Python part that runs the model |
 

@@ -159,6 +159,10 @@ export function libraryPage(session, uploads, { onSignedOut }) {
     }
     updateAll.disabled = false;
   } }, "Update all");
+  const noWayBack = h("section", { class: "note", hidden: session.recoverable || recall("no-way-back") === "fine", "aria-label": "If you forget your password" },
+    h("p", {}, "If you forget your password, there is no way back into your account yet. Recovery codes take a minute."),
+    h("div", { class: "row" }, h("a", { class: "button", href: "#/account" }, "Set them up"),
+      h("button", { class: "quiet", onclick: () => (remember("no-way-back", "fine"), (noWayBack.hidden = true)) }, "Not now")));
   const outdated = h("section", { class: "note", hidden: true, "aria-label": "Update older songs" }, outdatedText, updateAll);
 
   function draw() {
@@ -202,7 +206,7 @@ export function libraryPage(session, uploads, { onSignedOut }) {
     elements: [
       h("section", { class: "add" }, h("h1", {}, "Your songs"), picker, drop, h("div", { class: "options" }, choice, note)),
       h("div", { class: "find" }, sets, tools),
-      outdated, list,
+      noWayBack, outdated, list,
       h("p", { class: "fine" }, `Songs are private to you unless you share them, and are deleted after ${limits.keep_days} days${limits.kept ? " unless you keep them" : ""}. You can split ${limits.daily} a day and have ${limits.stored} here${limits.kept ? `, and keep ${Math.min(limits.kept, limits.stored)} of them` : ""}.`),
     ],
     // The uploads changed; `arrived` when there is a new song.

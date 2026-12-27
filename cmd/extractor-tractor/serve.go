@@ -17,6 +17,7 @@ import (
 	"github.com/pcmerc/extractor-tractor/internal/coach"
 	"github.com/pcmerc/extractor-tractor/internal/engine"
 	"github.com/pcmerc/extractor-tractor/internal/httpx"
+	"github.com/pcmerc/extractor-tractor/internal/mail"
 	"github.com/pcmerc/extractor-tractor/internal/musicai"
 	"github.com/pcmerc/extractor-tractor/internal/store"
 	"github.com/pcmerc/extractor-tractor/internal/web"
@@ -54,6 +55,11 @@ func cmdServe(ctx context.Context, args []string) error {
 	flags.BoolVar(&llm.Insecure, "coach-insecure", false, "allow an unencrypted http address on another machine (private networks only)")
 	flags.IntVar(&config.CoachDaily, "coach-daily", 50, "questions one user can ask per day")
 	musicAI := flags.Bool("music-ai", false, "let users have guitar tracks split into lead and rhythm by Music.AI, an outside service that they pay with keys of their own")
+	var letters mail.Config
+	flags.StringVar(&letters.Server, "mail-server", "", "your mail server's `address`, such as smtp://user@mail.example.com:587 or smtps://user@mail.example.com:465, so that users can get a link to a new password")
+	flags.StringVar(&letters.From, "mail-from", "", "the sender's `address`, such as \"Stems <stems@example.com>\"")
+	mailPassword := flags.String("mail-password-file", "", "`file` with the password for the mail server")
+	flags.BoolVar(&letters.Insecure, "mail-insecure", false, "allow an unencrypted connection to a mail server on another machine (private networks only)")
 	if err := noArguments(flags, args); err != nil {
 		return err
 	}
@@ -82,6 +88,18 @@ func cmdServe(ctx context.Context, args []string) error {
 			return err
 		}
 		slog.Info("practice coach is on", "answers from", config.Coach.Where)
+	}
+	if letters.Server != "" {
+		var err error
+		if *mailPassword != "" {
+			if letters.Password, err = readSecret(*mailPassword); err != nil {
+				return err
+			}
+		}
+		if config.Mail, err = mail.New(letters); err != nil {
+			return err
+		}
+		slog.Info("users can get a link to a new password by mail")
 	}
 	if *musicAI {
 		config.MusicAI = musicai.New(musicai.Address)

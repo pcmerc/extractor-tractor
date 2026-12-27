@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -26,6 +27,8 @@ import (
 	"github.com/pcmerc/extractor-tractor/internal/coach"
 	"github.com/pcmerc/extractor-tractor/internal/engine"
 	"github.com/pcmerc/extractor-tractor/internal/enginetest"
+	"github.com/pcmerc/extractor-tractor/internal/mail"
+	"github.com/pcmerc/extractor-tractor/internal/musicaitest"
 	"github.com/pcmerc/extractor-tractor/internal/store"
 )
 
@@ -313,20 +316,29 @@ func TestWholeJourney(t *testing.T) {
 }
 
 func TestEveryPrivateRouteNeedsSignIn(t *testing.T) {
-	a, _ := startWithService(t, enginetest.Works)
+	a := startLocalhost(t, func(config *Config) {
+		config.MusicAI = musicaitest.New(t).Client()
+		config.Mail, _ = mail.New(mail.Config{Server: "smtp://localhost", From: "stems@example.com"})
+	})
+	open := []string{
+		"GET /{$}", "GET /assets/{path...}", "GET /api/session", "POST /api/register", "POST /api/login", "POST /api/login/second", "POST /api/logout",
+		"POST /api/reset", "POST /api/reset/check", "POST /api/reset/request", "POST /api/email/check", "POST /api/email/confirm",
+	}
 	c := a.client()
-	for _, target := range []string{
-		"GET /api/musicai", "PUT /api/musicai/key", "DELETE /api/musicai/key", "POST /api/musicai/songs/x",
-		"GET /api/jobs", "POST /api/jobs?model=6stem", "GET /api/jobs/x", "DELETE /api/jobs/x", "GET /api/jobs/x/stems/drums.mp3",
-		"GET /api/jobs/x/archive", "PATCH /api/jobs/x/practice", "POST /api/jobs/x/coach", "POST /api/jobs/x/share", "DELETE /api/jobs/x/share",
-		"PATCH /api/jobs/x", "GET /api/setlists", "POST /api/setlists", "PUT /api/setlists/x", "DELETE /api/setlists/x",
-		"PUT /api/jobs/x/keep", "DELETE /api/jobs/x/keep", "PUT /api/jobs/x/chords", "DELETE /api/jobs/x/chords",
-		"GET /api/shared/x", "GET /api/shared/x/stems/drums.mp3", "GET /api/shared/x/archive", "POST /api/account/password", "POST /api/account/delete",
-	} {
-		method, path, _ := strings.Cut(target, " ")
-		if status, _, _ := c.send(method, path, strings.NewReader("{}"), nil); status != http.StatusUnauthorized {
-			t.Errorf("%s: got %d", target, status)
+	private := 0
+	for _, pattern := range a.server.patterns {
+		if slices.Contains(open, pattern) {
+			continue
 		}
+		private++
+		method, path, _ := strings.Cut(pattern, " ")
+		path = regexp.MustCompile(`{\w+}`).ReplaceAllString(strings.Replace(path, "{file}", "drums.mp3", 1), "x")
+		if status, _, _ := c.send(method, path, strings.NewReader("{}"), nil); status != http.StatusUnauthorized {
+			t.Errorf("%s: got %d", pattern, status)
+		}
+	}
+	if private < 40 {
+		t.Errorf("found only %d private routes", private)
 	}
 }
 
@@ -896,5 +908,29 @@ func TestCleanTitle(t *testing.T) {
 	}
 	if got := fileName(`..a/b:c"d`); got != "a_b_c_d" {
 		t.Errorf("got %q", got)
+	}
+}
+
+func TestRequestsAreLimited(t *testing.T) {
+	a := start(t, enginetest.New(t, enginetest.Works), nil)
+	c := a.client()
+	last := func(path string, times int) (status int) {
+		for range times {
+			status, _, _ = c.send("GET", path, nil, nil)
+		}
+		return status
+	}
+	// A band that opens the page at once, behind one address.
+	if status := last("/assets/app.js", 300); status != http.StatusOK {
+		t.Errorf("files: got %d", status)
+	}
+	if status := last("/api/session", 1); status != http.StatusOK {
+		t.Errorf("after many files: got %d", status)
+	}
+	if status := last("/api/session", 200); status != http.StatusTooManyRequests {
+		t.Errorf("many requests: got %d", status)
+	}
+	if status := last("/assets/app.js", 1200); status != http.StatusTooManyRequests {
+		t.Errorf("too many files: got %d", status)
 	}
 }

@@ -68,7 +68,7 @@ main > * { min-width: 0; }
 .note p { flex: 1 1 20rem; }
 
 /* Buttons and fields */
-button, .button, select, input[type=number], input[type=text], input[type=search], input[type=password], input:not([type]), textarea {
+button, .button, select, input[type=number], input[type=text], input[type=search], input[type=password], input[type=email], input:not([type]), textarea {
   font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--line); border-radius: var(--round); padding: .5rem .8rem; min-height: 2.6rem;
 }
 button, .button { font-weight: 600; cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; justify-content: center; gap: .4rem; white-space: nowrap; }
@@ -93,7 +93,20 @@ input[type=range] { margin: 0; min-width: 0; height: 1.75rem; }
 .card { background: var(--surface); border: 1px solid var(--line); border-radius: calc(var(--round) * 1.5); padding: 1.5rem; display: grid; gap: 1.1rem; align-content: start; justify-items: start; }
 .card form { width: 100%; }
 .columns { display: grid; gap: 1.5rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr)); }
+.columns.narrow { max-width: 62rem; }
+.columns.narrow > :only-child { max-width: 30rem; }
 dialog { background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: calc(var(--round) * 1.5); padding: 1.5rem; width: min(28rem, calc(100vw - 2rem)); }
+.tall { display: none; }
+.tall[open] { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; }
+.tall .actions { flex-wrap: wrap; justify-content: flex-end; }
+.item { display: flex; flex-wrap: wrap; gap: .6rem 1rem; align-items: center; justify-content: space-between; width: 100%; padding-top: 1rem; border-top: 1px solid var(--line); }
+.item > div:first-child { flex: 1 1 11rem; display: grid; min-width: 0; overflow-wrap: anywhere; }
+.item span { color: var(--soft); }
+.breaks { overflow-wrap: anywhere; }
+.codes { margin: 0; padding: .8rem 1rem .8rem 3rem; background: var(--sunk); border-radius: var(--round); font: 1rem/1.6 ui-monospace, monospace; }
+.secret { display: block; margin-top: .5rem; padding: .6rem .8rem; background: var(--sunk); border-radius: var(--round); font: 1rem/1.6 ui-monospace, monospace; }
+.qr { justify-self: center; width: 14rem; height: 14rem; max-width: 100%; border-radius: var(--round); image-rendering: pixelated; }
+summary { cursor: pointer; }
 dialog::backdrop { background: rgb(0 0 0 / .5); }
 .outside { display: none; }
 .outside[open] { display: grid; grid-template-columns: minmax(0, 1fr); gap: .8rem; width: min(32rem, calc(100vw - 2rem)); }
