@@ -99,6 +99,7 @@ type Song struct {
 	// Corrected means that the player changed the key or some chords by hand.
 	Corrected bool
 	Sections  []music.Section
+	Tuning    *int // cents from A = 440 Hz, nil when unknown
 }
 
 // Stem is one separated instrument and how present it is.
@@ -113,6 +114,7 @@ type Stem struct {
 type Practice struct {
 	Speed     float64  `json:"speed"`
 	Semitones int      `json:"semitones"`
+	Cents     int      `json:"cents"` // to correct the tuning
 	Position  float64  `json:"position"`
 	LoopStart float64  `json:"loop_start"`
 	LoopEnd   float64  `json:"loop_end"`
@@ -139,7 +141,7 @@ func Validate(song Song, practice Practice, messages []Message) error {
 		return ErrInvalid // the last word must be the user's
 	}
 	within := func(v, low, high float64) bool { return !math.IsNaN(v) && v >= low && v <= high }
-	if !within(practice.Speed, 0.1, 4) || practice.Semitones < -24 || practice.Semitones > 24 ||
+	if !within(practice.Speed, 0.1, 4) || practice.Semitones < -24 || practice.Semitones > 24 || practice.Cents < -100 || practice.Cents > 100 ||
 		!within(practice.Position, 0, 86400) || !within(practice.LoopStart, 0, 86400) || !within(practice.LoopEnd, 0, 86400) ||
 		len(practice.Muted) > len(song.Stems) || !practice.Instrument.Valid() {
 		return ErrInvalid
@@ -162,7 +164,7 @@ Help the player learn and practise their part of the song described below. Give 
 - mute, solo and volume for each track
 - showing the guitar track as two, if it is listed that way below: guitar-middle and guitar-sides are what sounds in the middle, often the lead, and at the sides, often the rhythm; guitar-lead and guitar-rhythm were told apart by an AI
 - speed from 50% to 150%, without changing pitch
-- key change of up to 12 semitones either way
+- key change of up to 12 semitones either way, and a correction of the recording's tuning of up to 50 cents
 - looping a section between two points, and saving it under a name; the estimated sections can be looped with one click
 - a speed trainer, which starts the loop slowly and speeds it up after every few repeats
 - a count-in and a metronome that follow the song's beats
@@ -186,6 +188,9 @@ func system(song Song, practice Practice) string {
 		fmt.Fprintf(&b, "- Estimated tempo: %.0f BPM\n", song.BPM)
 	} else {
 		b.WriteString("- Estimated tempo: unknown\n")
+	}
+	if song.Tuning != nil {
+		fmt.Fprintf(&b, "- Tuning of the recording: %+d cents from A = 440 Hz\n", *song.Tuning)
 	}
 	if song.Key != nil && len(song.Chords) > 0 {
 		writeChords(&b, song, practice)
@@ -214,6 +219,9 @@ func system(song Song, practice Practice) string {
 	}
 	b.WriteString("\n\nThe player right now:\n")
 	fmt.Fprintf(&b, "- Position %s, speed %.0f%%, key change %+d semitones\n", clock(practice.Position), practice.Speed*100, practice.Semitones)
+	if practice.Cents != 0 {
+		fmt.Fprintf(&b, "- Tuning corrected by %+d cents\n", practice.Cents)
+	}
 	if practice.LoopEnd > practice.LoopStart {
 		fmt.Fprintf(&b, "- Looping %s to %s\n", clock(practice.LoopStart), clock(practice.LoopEnd))
 	}

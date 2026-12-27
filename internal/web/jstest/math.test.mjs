@@ -24,6 +24,14 @@ test("position follows speed, loops and the end of the song", () => {
   near(m.songPosition(20, 5, 1, loop, 100), 25); // started after the loop
 });
 
+test("what is said about the tuning", () => {
+  assert.equal(m.tuningText(undefined, 0), "");
+  assert.equal(m.tuningText(-4, 0), "The recording is in tune");
+  assert.equal(m.tuningText(-20, 0), "The recording is 20 cents flat");
+  assert.equal(m.tuningText(12, -5), "The recording is 12 cents sharp");
+  assert.equal(m.tuningText(12, -12), "The recording is 12 cents sharp, corrected");
+});
+
 test("pitch correction cancels the effect of speed", () => {
   near(m.pitchCorrection(1, 0), 0);
   near(m.pitchCorrection(0.5, 0), 12);

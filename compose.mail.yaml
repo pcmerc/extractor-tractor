@@ -1,0 +1,9 @@
+# Gives the web application the password for your mail server.
+# In .env: COMPOSE_FILE=compose.yaml:compose.mail.yaml
+services:
+  web:
+    secrets: [mail-password]
+
+secrets:
+  mail-password:
+    file: ${MAIL_PASSWORD_FILE:-/dev/null}

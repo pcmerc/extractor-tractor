@@ -57,7 +57,14 @@ type Job struct {
 	Corrected      bool
 	HarmonyVersion int64 // for SaveHarmony
 
-	Lead Lead
+	Lead   Lead
+	Update Update
+}
+
+// Update is how far the song is in being updated by a newer engine.
+type Update struct {
+	State string // Queued, Running, Failed, or empty if it isn't
+	Error string // an engine error code
 }
 
 // Lead is how far the guitar track has been split into lead and rhythm.
@@ -155,7 +162,9 @@ const jobColumns = `id, user_id, title, model, state, error, result, created_at,
 	COALESCE((SELECT version FROM corrections WHERE corrections.job_id = jobs.id), 0),
 	COALESCE((SELECT harmony FROM corrections WHERE corrections.job_id = jobs.id), ''),
 	COALESCE((SELECT state FROM leads WHERE leads.job_id = jobs.id), ''),
-	COALESCE((SELECT error FROM leads WHERE leads.job_id = jobs.id), '')`
+	COALESCE((SELECT error FROM leads WHERE leads.job_id = jobs.id), ''),
+	COALESCE((SELECT state FROM updates WHERE updates.job_id = jobs.id), ''),
+	COALESCE((SELECT error FROM updates WHERE updates.job_id = jobs.id), '')`
 
 func scanJob(row interface{ Scan(...any) error }) (Job, error) {
 	var job Job
@@ -163,7 +172,7 @@ func scanJob(row interface{ Scan(...any) error }) (Job, error) {
 	var created, expires int64
 	var finished sql.NullInt64
 	if err := row.Scan(&job.ID, &job.UserID, &job.Title, &job.Model, &job.State, &job.Error, &result, &created, &finished, &expires,
-		&job.Shared, &job.HarmonyVersion, &harmony, &job.Lead.State, &job.Lead.Error); err != nil {
+		&job.Shared, &job.HarmonyVersion, &harmony, &job.Lead.State, &job.Lead.Error, &job.Update.State, &job.Update.Error); err != nil {
 		return Job{}, notFound(err)
 	}
 	if result != "" {
@@ -283,11 +292,17 @@ func (s *Store) SaveHarmony(ctx context.Context, userID int64, id string, versio
 }
 
 // Share creates the link secret for one of the user's own finished songs. An
-// earlier link stops working.
+// earlier link stops working. ErrBarred means that an admin doesn't allow it.
 func (s *Store) Share(ctx context.Context, userID int64, id string) (string, error) {
+	var barred bool
+	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM barred WHERE job_id = ?)`, id).Scan(&barred); err != nil {
+		return "", err
+	} else if barred {
+		return "", ErrBarred
+	}
 	secret := auth.NewSecret()
 	return secret, changed(s.db.ExecContext(ctx, `INSERT INTO shares (job_id, hash, created_at)
-		SELECT id, ?, ? FROM jobs WHERE id = ? AND user_id = ? AND state = 'done'
+		SELECT id, ?, ? FROM jobs WHERE id = ? AND user_id = ? AND state = 'done' AND id NOT IN (SELECT job_id FROM barred)
 		ON CONFLICT (job_id) DO UPDATE SET hash = excluded.hash, created_at = excluded.created_at`,
 		auth.HashSecret(secret), s.now().Unix(), id, userID))
 }
@@ -357,9 +372,13 @@ func (s *Store) Requeue(ctx context.Context, id string) error {
 	return s.requeue(ctx, `id = ?`, id)
 }
 
-// RequeueAll does the same for every running job. It is for startup, when
-// nothing can actually be running.
-func (s *Store) RequeueAll(ctx context.Context) error { return s.requeue(ctx, `1`) }
+// RequeueAll does the same for every running job and update. It is for startup, when
+// nothing can actually be running. Updates that failed are forgotten: whatever was
+// wrong may be right in the version that is starting.
+func (s *Store) RequeueAll(ctx context.Context) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM updates WHERE state = 'failed'`)
+	return errors.Join(err, s.requeue(ctx, `1`), s.requeueUpdates(ctx, `1`))
+}
 
 func (s *Store) requeue(ctx context.Context, where string, args ...any) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE jobs SET
@@ -376,7 +395,9 @@ func (s *Store) Expire(ctx context.Context) ([]string, error) {
 	_, err1 := s.db.ExecContext(ctx, `DELETE FROM sessions WHERE seen_at < ? OR created_at < ?`, now.Add(-SessionIdle).Unix(), now.Add(-SessionMax).Unix())
 	_, err2 := s.db.ExecContext(ctx, `DELETE FROM invites WHERE expires_at < ?`, now.Add(-30*24*time.Hour).Unix())
 	_, err3 := s.db.ExecContext(ctx, `DELETE FROM usage WHERE day < ?`, s.day()-7)
-	return expired, errors.Join(err, err1, err2, err3)
+	_, err4 := s.db.ExecContext(ctx, `DELETE FROM tokens WHERE expires_at < ?`, now.Unix())
+	_, err5 := s.db.ExecContext(ctx, `DELETE FROM notices WHERE created_at < ?`, now.Add(-noticeTime).Unix())
+	return expired, errors.Join(err, err1, err2, err3, err4, err5)
 }
 
 // JobIDs lists every job, to find files that no longer belong to one.

@@ -148,8 +148,9 @@ class Graph {
 }
 
 export class Player {
-  // `state` is shared with the page: {tracks, rate, semitones, loop, loopOn,
-  // beats, grid, metronome, click, trainer: {on, to, step, every}}. The speed
+  // `state` is shared with the page: {tracks, rate, shift, loop, loopOn, beats,
+  // grid, metronome, click, trainer: {on, to, step, every}}. `shift` is how much
+  // higher than recorded the song sounds, in semitones and parts of them. The speed
   // trainer changes `rate`; everything else is only read. The last of the tracks
   // is for the take.
   constructor(duration, state) {
@@ -187,7 +188,7 @@ export class Player {
   }
 
   get needsShifter() {
-    return this.state.rate !== 1 || this.state.semitones !== 0;
+    return this.state.rate !== 1 || this.state.shift !== 0;
   }
 
   get position() {
@@ -219,13 +220,13 @@ export class Player {
     const token = ++this.token;
     await this.context.resume();
     const take = until === null ? this.take : null;
-    const wanted = this.state.trainer.on ? (take ? 4 : 2) : this.needsShifter + shifted(take, this.state.rate, this.state.semitones);
+    const wanted = this.state.trainer.on ? (take ? 4 : 2) : this.needsShifter + shifted(take, this.state.rate, this.state.shift);
     while (this.shifters.length < wanted) this.shifters.push(await makeShifter(this.context));
     if (token !== this.token) return null;
 
     this.clear();
     this.until = until;
-    const { rate, semitones, grid } = this.state;
+    const { rate, shift: semitones, grid } = this.state;
     const loop = until === null ? this.activeLoop : null;
     if (loop && this.offset >= loop.end) this.offset = loop.start;
     if (!loop && this.offset >= this.duration - 0.05) this.offset = 0;
@@ -245,7 +246,7 @@ export class Player {
   // The graph for playing at a speed, with shifters that no run is using, or null
   // when there are none left.
   build(rate) {
-    const { semitones, tracks } = this.state;
+    const { shift: semitones, tracks } = this.state;
     const free = this.shifters.filter((one) => !this.runs.some(({ graph }) => graph.shifters.includes(one)));
     const take = this.until === null ? this.take : null;
     const shifter = rate !== 1 || semitones !== 0 ? free.pop() : null;
@@ -282,7 +283,7 @@ export class Player {
   // The next step of the speed trainer: when the loop has been played often
   // enough, a faster run takes over exactly where it starts again.
   planStep() {
-    const { trainer, semitones } = this.state;
+    const { trainer, shift: semitones } = this.state;
     const { graph: current, anchor } = this.runs[0];
     const { loop } = anchor;
     if (!trainer.on || this.runs.length > 1 || !loop || anchor.offset >= loop.end || anchor.rate >= trainer.to) return;
@@ -386,7 +387,7 @@ export class Player {
     if (!this.playing) return;
     this.advance();
     const { graph, anchor } = this.runs[0];
-    const { rate, semitones } = this.state;
+    const { rate, shift: semitones } = this.state;
     if (this.needsShifter !== Boolean(graph.shifter) || shifted(graph.take, rate, semitones) !== Boolean(graph.takeShifter) || this.counting || this.runs.length > 1) return this.restart();
     if (!graph.shifter && !graph.takeShifter) return;
     const when = this.context.currentTime + 0.02;
@@ -403,7 +404,7 @@ export class Player {
 
   // Renders the current mix, or only the loop, to a stereo buffer.
   async render({ loopOnly, count }) {
-    const { rate, semitones, beats, grid, metronome, click, loop, tracks } = this.state;
+    const { rate, shift: semitones, beats, grid, metronome, click, loop, tracks } = this.state;
     const offset = loopOnly && loop ? loop.start : 0;
     const length = loopOnly && loop ? loop.end - loop.start : this.duration;
     const lead = countIn({ position: offset, grid, count: count ? beats : 0, rate });

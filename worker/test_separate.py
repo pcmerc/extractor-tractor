@@ -98,13 +98,10 @@ def test_gives_the_same_result_every_time(job):
 
 def test_splits_the_guitar(tmp_path):
     """The stems of the tiny model are noise, so this looks at the function itself."""
-    import torch
-
     from test_guitars import LEAD, RHYTHM
 
     def parts(guitar, sources=("drums", "guitar"), mix_rms=0.1):
-        stems = torch.from_numpy(np.stack([np.zeros_like(guitar), guitar]).astype(np.float32))
-        return separate.guitar_parts(list(sources), stems, mix_rms)
+        return separate.guitar_parts(dict(zip(sources, [np.zeros_like(guitar), guitar.astype(np.float32)])), mix_rms)
 
     both, unsplit = parts(RHYTHM + LEAD)
     assert list(both) == ["guitar-middle", "guitar-sides"] and unsplit == ""
@@ -126,6 +123,52 @@ def test_writes_the_parts_of_the_guitar(job):
     assert all(np.abs(samples).max() <= separate.CEILING + 1e-4 for samples in written.values())
     if result["parts"]:
         assert np.allclose(written["guitar-middle"] + written["guitar-sides"], written["guitar"], atol=1e-5)
+
+
+@pytest.fixture
+def tracks(tmp_path):
+    """The stems of a song, as an older version would have left them."""
+    from test_analyze import MAJ, MIN, band
+    from test_guitars import LEAD, RHYTHM
+
+    seconds = RHYTHM.shape[1] / RATE
+    audio, bass = band([(9, MIN), (5, MAJ), (0, MAJ), (7, MAJ)], seconds / 4, 0.2)
+    drums = clicks(np.arange(0.25, seconds, 0.5), seconds, noise=0.01)
+    stems = {"drums": drums, "bass": bass, "piano": audio - bass, "guitar": 0.5 * (RHYTHM + LEAD), "vocals": np.zeros_like(drums)}
+    length = RHYTHM.shape[1]
+    paths = {}
+    for name, stem in stems.items():
+        stereo = np.zeros((2, length), dtype="<f4")
+        stem = np.atleast_2d(stem)[:, :length]
+        stereo[:, : stem.shape[1]] = stem
+        paths[name] = str(tmp_path / f"{name}.f32")
+        stereo.T.tofile(paths[name])
+    (tmp_path / "out").mkdir()
+    return {"tracks": paths, "out": str(tmp_path / "out")}
+
+
+def test_updates_a_song_from_its_stems(tracks):
+    code, messages, errors = run(tracks)
+    assert code == 0, errors
+    result = messages[-1]
+    assert result["type"] == "result" and {"stage": "analysing", "type": "progress", "fraction": 0.0} in messages
+    assert [stem["name"] for stem in result["stems"]] == list(tracks["tracks"])
+    assert abs(result["bpm"] - 120) < 1 and result["key"] and len(result["chords"]) >= 4
+    assert {part["name"] for part in result["parts"]} == {"guitar-middle", "guitar-sides"} and result["unsplit"] == ""
+    # Only what is new gets written, and it adds up to what was there.
+    written = {path.stem: np.fromfile(path, "<f4") for path in Path(tracks["out"]).iterdir()}
+    assert set(written) == {"guitar-middle", "guitar-sides"}
+    assert np.allclose(sum(written.values()), np.fromfile(tracks["tracks"]["guitar"], "<f4"), atol=1e-5)
+
+
+def test_refuses_to_update_from_tracks_that_do_not_belong_together(tracks):
+    path = Path(tracks["tracks"]["bass"])
+    path.write_bytes(path.read_bytes()[: 8 * RATE])
+    code, messages, _ = run(tracks)
+    assert code == 1 and messages[-1] == {"type": "error", "code": "bad_audio"}
+    path.write_bytes(np.full(8 * RATE, np.nan, "<f4").tobytes())
+    assert run({**tracks, "tracks": {"bass": str(path)}})[1][-1]["code"] == "bad_audio"
+    assert run({**tracks, "tracks": {"../bass": str(path)}})[1][-1]["code"] == "bad_job"
 
 
 def test_refuses_weights_with_wrong_hash(job):

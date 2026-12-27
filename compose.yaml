@@ -50,6 +50,9 @@ services:
       - -max-stored=${MAX_STORED:-20}
       - -max-daily=${MAX_DAILY:-10}
       - -music-ai=${MUSIC_AI:-false}
+      - -mail-server=${MAIL_SERVER:-}
+      - -mail-from=${MAIL_FROM:-}
+      - -mail-password-file=${MAIL_PASSWORD_FILE:+/run/secrets/mail-password}
       - -coach=${COACH:-}
       - -coach-url=${COACH_URL:-}
       - -coach-model=${COACH_MODEL:-}

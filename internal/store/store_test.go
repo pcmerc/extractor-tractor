@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pcmerc/extractor-tractor/internal/auth"
 	"github.com/pcmerc/extractor-tractor/internal/engine"
 	"github.com/pcmerc/extractor-tractor/internal/music"
 )
@@ -135,11 +136,16 @@ func TestSecretsAreNotStored(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	token, _ := s.CreateToken(t.Context(), alice.ID, TokenReset, "", time.Hour)
+	codes, _ := s.NewRecoveryCodes(t.Context(), alice.ID, false)
+	secrets := append([]string{session, invite, link, token, auth.CleanCode(codes[0])}, codes...)
 	files, _ := filepath.Glob(filepath.Join(dir, "*"))
 	for _, path := range files {
 		data, _ := os.ReadFile(path)
-		if strings.Contains(string(data), session) || strings.Contains(string(data), invite) || strings.Contains(string(data), link) {
-			t.Errorf("%s contains a usable secret", path)
+		for _, secret := range secrets {
+			if strings.Contains(string(data), secret) {
+				t.Errorf("%s contains a usable secret", path)
+			}
 		}
 		if info, _ := os.Stat(path); info.Mode().Perm()&0o077 != 0 {
 			t.Errorf("%s has mode %v", path, info.Mode())
@@ -565,5 +571,93 @@ func TestLeads(t *testing.T) {
 	s.DeleteJob(ctx, alice.ID, "song")
 	if err := s.FinishLead(ctx, "song", ""); !errors.Is(err, ErrNotFound) {
 		t.Errorf("deleted song: %v", err)
+	}
+}
+
+func TestUpdates(t *testing.T) {
+	s, ctx := open(t), t.Context()
+	now := time.Now()
+	s.now = func() time.Time { return now }
+	alice, bob := addUser(t, s, "alice"), addUser(t, s, "bob")
+	add := func(user User, id string) {
+		t.Helper()
+		if _, err := s.CreateJob(ctx, id, user.ID, id, "6stem", generous); err != nil {
+			t.Fatal(err)
+		}
+	}
+	finish := func(id string) {
+		t.Helper()
+		s.NextJob(ctx)
+		if err := s.FinishJob(ctx, id, engine.Result{Seconds: 10}, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, id := range []string{"a1", "a2", "a3"} {
+		add(alice, id)
+		finish(id)
+	}
+	add(bob, "b1")
+	if err := s.StartUpdate(ctx, bob.ID, "b1", 9); !errors.Is(err, ErrNotFound) {
+		t.Errorf("not separated yet: %v", err)
+	}
+	finish("b1")
+	if err := s.StartUpdate(ctx, bob.ID, "a1", 9); !errors.Is(err, ErrNotFound) {
+		t.Errorf("someone else's: %v", err)
+	}
+	for _, id := range []string{"a1", "a2", "a3"} {
+		if err := s.StartUpdate(ctx, alice.ID, id, 4); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.StartUpdate(ctx, alice.ID, "a1", 4); !errors.Is(err, ErrTaken) {
+		t.Errorf("twice: %v", err)
+	}
+	now = now.Add(10 * time.Second)
+	s.StartUpdate(ctx, bob.ID, "b1", 9)
+
+	// Bob has to wait for one song only, not for all three.
+	next := func(want string) {
+		t.Helper()
+		job, err := s.NextUpdate(ctx)
+		if err != nil || job.ID != want || job.Update.State != Running || job.State != Done {
+			t.Fatalf("got %+v, %v; want %s", job, err, want)
+		}
+	}
+	next("a1")
+	next("b1")
+	next("a2")
+	if err := s.FinishUpdate(ctx, "a1", engine.Result{Seconds: 10, Analysis: 1}, ""); err != nil {
+		t.Error(err)
+	}
+	if job, _ := s.Job(ctx, alice.ID, "a1"); job.Result.Analysis != 1 || job.Update.State != "" || job.State != Done {
+		t.Errorf("got %+v", job)
+	}
+	s.FinishUpdate(ctx, "b1", engine.Result{}, "timeout")
+	if job, _ := s.Job(ctx, bob.ID, "b1"); job.Update != (Update{Failed, "timeout"}) || job.Result.Seconds != 10 {
+		t.Errorf("got %+v", job)
+	}
+
+	// A restart: what was interrupted goes on once, and what failed may be tried again.
+	if err := s.RequeueAll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	next("a2")
+	if job, _ := s.Job(ctx, bob.ID, "b1"); job.Update.State != "" {
+		t.Errorf("still failed: %+v", job)
+	}
+	s.RequeueUpdate(ctx, "a2")
+	if job, _ := s.Job(ctx, alice.ID, "a2"); job.Update != (Update{Failed, "failed"}) {
+		t.Errorf("after two attempts: %+v", job)
+	}
+	if err := s.StartUpdate(ctx, alice.ID, "a2", 4); err != nil {
+		t.Errorf("another try: %v", err)
+	}
+	var quota *QuotaError
+	if err := s.StartUpdate(ctx, alice.ID, "a1", 4); !errors.As(err, &quota) {
+		t.Errorf("more than allowed: %v", err)
+	}
+	s.DeleteJob(ctx, alice.ID, "a3")
+	if err := s.FinishUpdate(ctx, "a3", engine.Result{}, ""); !errors.Is(err, ErrNotFound) {
+		t.Errorf("deleted meanwhile: %v", err)
 	}
 }

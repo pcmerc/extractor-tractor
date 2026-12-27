@@ -18,6 +18,14 @@ export function songPosition(offset, elapsed, rate, loop, duration) {
   return Math.min(raw, duration);
 }
 
+export const OUT_OF_TUNE = 5; // cents; less is hard to hear
+
+// What to say about a recording that is so many cents off.
+export function tuningText(tuning, corrected) {
+  if (tuning === undefined) return "";
+  if (Math.abs(tuning) < OUT_OF_TUNE) return "The recording is in tune";
+  return `The recording is ${Math.abs(tuning)} cents ${tuning < 0 ? "flat" : "sharp"}${corrected === -tuning ? ", corrected" : ""}`;
+}
 // Playing a recording at another speed changes its pitch as well. This is the
 // shift that undoes that and then applies the key change.
 export const pitchCorrection = (rate, semitones) => semitones - 12 * Math.log2(rate);

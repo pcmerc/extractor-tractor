@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/pcmerc/extractor-tractor/internal/auth"
 	"github.com/pcmerc/extractor-tractor/internal/catalog"
 	"github.com/pcmerc/extractor-tractor/internal/coach"
 	"github.com/pcmerc/extractor-tractor/internal/engine"
@@ -60,6 +61,7 @@ type Config struct {
 	Coach          *coach.Coach
 	CoachDaily     int             // questions per user and day
 	MusicAI        *musicai.Client // nil if users can't use it
+	Mail           Mailer          // nil if this server can't send any
 }
 
 // Server is the web application.
@@ -72,15 +74,59 @@ type Server struct {
 	dir     string // job files, one directory per job
 	handler http.Handler
 
+	patterns []string // all routes, so that a test can check that none is open by mistake
+
 	perIP, signIn, signInUser, register, links, musicAI *limiter
+	resets, addresses, codes, mistakes, warnings, files *limiter
+	reports, reportMails                                *limiter
 	uploads, answers, leading                           oneAtATime
 	wake                                                chan struct{}
 	leads                                               chan leadTask
-	seal                                                cipher.AEAD
+	letters                                             chan func(context.Context) // each sends a message
+	seal                                                cipher.AEAD                // for cookies; nil without Music.AI
+	secrets                                             cipher.AEAD                // for what is in the database
+	site                                                *auth.Site                 // for passkeys; nil if they can't be used
 
 	mu       sync.Mutex
-	running  map[string]context.CancelFunc
-	progress map[string]engine.Progress
+	running  map[activity]context.CancelFunc
+	progress map[activity]engine.Progress
+}
+
+// activity is some work on a song. Different kinds can go on at the same time.
+type activity struct{ job, kind string }
+
+const (
+	separating = "separating"
+	leading    = "leading" // splitting the guitar track at Music.AI
+	updating   = "updating"
+)
+
+// begin notes that work on a song starts. Deleting the song stops it. The function it
+// returns must be called at the end.
+func (s *Server) begin(parent context.Context, id, kind string) (context.Context, func()) {
+	ctx, cancel := context.WithCancel(parent)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.running[activity{id, kind}] = cancel
+	return ctx, func() {
+		cancel()
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		delete(s.running, activity{id, kind})
+		delete(s.progress, activity{id, kind})
+	}
+}
+
+func (s *Server) report(id, kind string, p engine.Progress) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.progress[activity{id, kind}] = p
+}
+
+func (s *Server) progressOf(id, kind string) engine.Progress {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.progress[activity{id, kind}]
 }
 
 // New prepares the application. Run must be called to process jobs.
@@ -111,19 +157,32 @@ func New(config Config, db *store.Store, backend engine.Backend) (*Server, error
 	s := &Server{
 		config: config, store: db, engine: backend, dir: dir,
 		host: public.Host, secure: public.Scheme == "https",
-		perIP:      newLimiter(120, 100*time.Millisecond),
-		signIn:     newLimiter(10, 20*time.Second),
-		signInUser: newLimiter(20, time.Minute),
-		register:   newLimiter(5, 10*time.Minute),
-		links:      newLimiter(100, 5*time.Second), // opening a song takes 7
-		musicAI:    newLimiter(20, 10*time.Second),
-		uploads:    oneAtATime{limit: 1},
-		answers:    oneAtATime{limit: 1},
-		leading:    oneAtATime{limit: 1},
-		wake:       make(chan struct{}, 1),
-		leads:      make(chan leadTask, 20),
-		running:    map[string]context.CancelFunc{},
-		progress:   map[string]engine.Progress{},
+		perIP:       newLimiter(120, 100*time.Millisecond),
+		files:       newLimiter(1000, 20*time.Millisecond),
+		signIn:      newLimiter(10, 20*time.Second),
+		signInUser:  newLimiter(20, time.Minute),
+		register:    newLimiter(5, 10*time.Minute),
+		links:       newLimiter(100, 5*time.Second), // opening a song takes 7
+		musicAI:     newLimiter(20, 10*time.Second),
+		resets:      newLimiter(5, 2*time.Minute),
+		addresses:   newLimiter(3, 20*time.Minute),
+		codes:       newLimiter(10, time.Minute),
+		mistakes:    newLimiter(3, 8*time.Hour),
+		warnings:    newLimiter(1, 24*time.Hour),
+		reports:     newLimiter(5, 5*time.Minute),
+		reportMails: newLimiter(1, time.Hour),
+		uploads:     oneAtATime{limit: 1},
+		answers:     oneAtATime{limit: 1},
+		leading:     oneAtATime{limit: 1},
+		wake:        make(chan struct{}, 1),
+		leads:       make(chan leadTask, 20),
+		letters:     make(chan func(context.Context), 100),
+		site:        passkeySite(public),
+		running:     map[activity]context.CancelFunc{},
+		progress:    map[activity]engine.Progress{},
+	}
+	if s.secrets, err = openSeal(filepath.Join(config.DataDir, "secrets.key")); err != nil {
+		return nil, err
 	}
 	if config.MusicAI != nil {
 		if s.seal, err = openSeal(filepath.Join(config.DataDir, "cookie.key")); err != nil {
@@ -140,10 +199,14 @@ func New(config Config, db *store.Store, backend engine.Backend) (*Server, error
 
 func (s *Server) routes(assets fs.FS) http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
+	handle := func(pattern string, handler http.HandlerFunc) {
+		mux.HandleFunc(pattern, handler)
+		s.patterns = append(s.patterns, pattern)
+	}
+	handle("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		http.ServeFileFS(w, r, assets, "index.html")
 	})
-	mux.HandleFunc("GET /assets/{path...}", func(w http.ResponseWriter, r *http.Request) {
+	handle("GET /assets/{path...}", func(w http.ResponseWriter, r *http.Request) {
 		path := "assets/" + r.PathValue("path")
 		if info, err := fs.Stat(assets, path); err != nil || info.IsDir() {
 			http.NotFound(w, r)
@@ -152,42 +215,83 @@ func (s *Server) routes(assets fs.FS) http.Handler {
 		http.ServeFileFS(w, r, assets, path)
 	})
 
-	mux.HandleFunc("GET /api/session", s.getSession)
-	mux.HandleFunc("POST /api/register", s.postRegister)
-	mux.HandleFunc("POST /api/login", s.postLogin)
-	mux.HandleFunc("POST /api/logout", s.postLogout)
-	mux.HandleFunc("POST /api/account/password", s.signedIn(s.postPassword))
-	mux.HandleFunc("POST /api/account/delete", s.signedIn(s.postDeleteAccount))
-	mux.HandleFunc("GET /api/jobs", s.signedIn(s.getJobs))
-	mux.HandleFunc("POST /api/jobs", s.signedIn(s.postJob))
-	mux.HandleFunc("GET /api/jobs/{id}", s.getJob(s.ownJob, true))
-	mux.HandleFunc("PATCH /api/jobs/{id}", s.signedIn(s.patchJob))
-	mux.HandleFunc("DELETE /api/jobs/{id}", s.signedIn(s.deleteJob))
-	mux.HandleFunc("PUT /api/jobs/{id}/keep", s.signedIn(s.putKeep))
-	mux.HandleFunc("DELETE /api/jobs/{id}/keep", s.signedIn(s.deleteKeep))
-	mux.HandleFunc("PUT /api/jobs/{id}/chords", s.signedIn(s.putChords))
-	mux.HandleFunc("DELETE /api/jobs/{id}/chords", s.signedIn(s.deleteChords))
-	mux.HandleFunc("GET /api/jobs/{id}/stems/{file}", s.getStem(s.ownJob))
-	mux.HandleFunc("GET /api/jobs/{id}/archive", s.getArchive(s.ownJob))
-	mux.HandleFunc("PATCH /api/jobs/{id}/practice", s.signedIn(s.patchPractice))
-	mux.HandleFunc("POST /api/jobs/{id}/coach", s.signedIn(s.postCoach))
-	mux.HandleFunc("GET /api/setlists", s.signedIn(s.getSetlists))
-	mux.HandleFunc("POST /api/setlists", s.signedIn(s.postSetlist))
-	mux.HandleFunc("PUT /api/setlists/{id}", s.signedIn(s.putSetlist))
-	mux.HandleFunc("DELETE /api/setlists/{id}", s.signedIn(s.deleteSetlist))
+	handle("GET /api/session", s.getSession)
+	handle("POST /api/register", s.postRegister)
+	handle("POST /api/login", s.postLogin)
+	handle("POST /api/login/second", s.postSecond)
+	handle("POST /api/logout", s.postLogout)
+	handle("POST /api/reset", s.postReset)
+	handle("POST /api/reset/check", s.postResetCheck)
+	handle("GET /api/account", s.signedIn(s.getAccount))
+	handle("POST /api/account/codes", s.withPassword(s.postCodes))
+	handle("POST /api/account/authenticator/start", s.withPassword(s.startAuthenticator))
+	handle("POST /api/account/authenticator", s.signedIn(s.postAuthenticator))
+	handle("POST /api/account/authenticator/delete", s.withPassword(s.deleteAuthenticator))
+	handle("POST /api/account/passkeys/delete", s.signedIn(s.deletePasskey))
+	if s.site != nil {
+		handle("POST /api/account/passkeys/start", s.withPassword(s.startPasskey))
+		handle("POST /api/account/passkeys", s.signedIn(s.postPasskey))
+	}
+	handle("POST /api/account/email/delete", s.withPassword(s.deleteEmail))
+	if s.config.Mail != nil {
+		handle("POST /api/reset/request", s.postResetRequest)
+		handle("POST /api/account/email", s.signedIn(s.postEmail))
+		handle("POST /api/email/check", s.postEmailCheck)
+		handle("POST /api/email/confirm", s.postEmailConfirm)
+	}
+	handle("POST /api/account/password", s.signedIn(s.postPassword))
+	handle("POST /api/account/delete", s.signedIn(s.postDeleteAccount))
+	handle("GET /api/jobs", s.signedIn(s.getJobs))
+	handle("POST /api/jobs", s.signedIn(s.postJob))
+	handle("GET /api/jobs/{id}", s.getJob(s.ownJob, true))
+	handle("PATCH /api/jobs/{id}", s.signedIn(s.patchJob))
+	handle("DELETE /api/jobs/{id}", s.signedIn(s.deleteJob))
+	handle("PUT /api/jobs/{id}/keep", s.signedIn(s.putKeep))
+	handle("DELETE /api/jobs/{id}/keep", s.signedIn(s.deleteKeep))
+	handle("PUT /api/jobs/{id}/chords", s.signedIn(s.putChords))
+	handle("DELETE /api/jobs/{id}/chords", s.signedIn(s.deleteChords))
+	handle("GET /api/jobs/{id}/stems/{file}", s.getStem(s.ownJob))
+	handle("GET /api/jobs/{id}/archive", s.getArchive(s.ownJob))
+	handle("PATCH /api/jobs/{id}/practice", s.signedIn(s.patchPractice))
+	handle("POST /api/jobs/{id}/coach", s.signedIn(s.postCoach))
+	handle("POST /api/jobs/{id}/update", s.signedIn(s.postUpdate))
+	handle("POST /api/updates", s.signedIn(s.postUpdates))
+	handle("DELETE /api/notices", s.signedIn(s.deleteNotices))
+	handle("GET /api/setlists", s.signedIn(s.getSetlists))
+	handle("POST /api/setlists", s.signedIn(s.postSetlist))
+	handle("PUT /api/setlists/{id}", s.signedIn(s.putSetlist))
+	handle("DELETE /api/setlists/{id}", s.signedIn(s.deleteSetlist))
 
 	if s.config.MusicAI != nil {
-		mux.HandleFunc("GET /api/musicai", s.signedIn(s.getMusicAI))
-		mux.HandleFunc("PUT /api/musicai/key", s.signedIn(s.putMusicAIKey))
-		mux.HandleFunc("DELETE /api/musicai/key", s.signedIn(s.deleteMusicAIKey))
-		mux.HandleFunc("POST /api/musicai/songs/{id}", s.signedIn(s.postLead))
+		handle("GET /api/musicai", s.signedIn(s.getMusicAI))
+		handle("PUT /api/musicai/key", s.signedIn(s.putMusicAIKey))
+		handle("DELETE /api/musicai/key", s.signedIn(s.deleteMusicAIKey))
+		handle("POST /api/musicai/songs/{id}", s.signedIn(s.postLead))
 	}
 	if s.config.Sharing != SharingOff {
-		mux.HandleFunc("POST /api/jobs/{id}/share", s.signedIn(s.postShare))
-		mux.HandleFunc("DELETE /api/jobs/{id}/share", s.signedIn(s.deleteShare))
-		mux.HandleFunc("GET /api/shared/{secret}", s.getJob(s.sharedJob, false))
-		mux.HandleFunc("GET /api/shared/{secret}/stems/{file}", s.getStem(s.sharedJob))
-		mux.HandleFunc("GET /api/shared/{secret}/archive", s.getArchive(s.sharedJob))
+		handle("POST /api/jobs/{id}/share", s.signedIn(s.postShare))
+		handle("DELETE /api/jobs/{id}/share", s.signedIn(s.deleteShare))
+		handle("GET /api/shared/{secret}", s.getJob(s.sharedJob, false))
+		handle("GET /api/shared/{secret}/stems/{file}", s.getStem(s.sharedJob))
+		handle("GET /api/shared/{secret}/archive", s.getArchive(s.sharedJob))
+		handle("POST /api/shared/{secret}/report", s.postReport)
+	}
+
+	handle("GET /api/admin", s.admin(s.getAdmin))
+	handle("GET /api/admin/users", s.admin(s.getAdminUsers))
+	handle("POST /api/admin/users/{name}/block", s.setBlocked(true))
+	handle("POST /api/admin/users/{name}/unblock", s.setBlocked(false))
+	handle("POST /api/admin/users/{name}/link", s.admin(s.postAdminLink))
+	handle("POST /api/admin/users/{name}/delete", s.admin(s.postAdminDelete))
+	handle("GET /api/admin/songs/{id}", s.getJob(s.reportedJob, false))
+	handle("GET /api/admin/songs/{id}/stems/{file}", s.getStem(s.reportedJob))
+	handle("POST /api/admin/songs/{id}/dismiss", s.dealWith("nothing", "", s.store.DismissReports))
+	handle("POST /api/admin/songs/{id}/bar", s.dealWith("link ended", store.NoticeBarred, s.store.BarReported))
+	handle("POST /api/admin/songs/{id}/delete", s.dealWith("song deleted", store.NoticeDeleted, s.deleteReported))
+	if s.config.Registration == RegistrationInvite {
+		handle("GET /api/admin/invites", s.admin(s.getInvites))
+		handle("POST /api/admin/invites", s.admin(s.postInvite))
+		handle("DELETE /api/admin/invites/{id}", s.admin(s.deleteInvite))
 	}
 
 	// Refuses requests that another site made a visitor's browser send.
@@ -234,7 +338,13 @@ func (s *Server) guard(next http.Handler) http.Handler {
 			http.Error(w, "Unknown host. Open "+s.origin()+" instead.", http.StatusMisdirectedRequest)
 			return
 		}
-		if !s.perIP.allow(limitKey(clientIP(r, s.config.TrustedProxies))) {
+		// Opening the page takes some 30 small files, and a whole band may do that at
+		// once behind one address.
+		limit := s.perIP
+		if r.URL.Path == "/" || strings.HasPrefix(r.URL.Path, "/assets/") {
+			limit = s.files
+		}
+		if !limit.allow(limitKey(clientIP(r, s.config.TrustedProxies))) {
 			tooMany(w, "Too many requests. Wait a moment.")
 			return
 		}
@@ -275,6 +385,11 @@ func (s *Server) Run(ctx context.Context) error {
 			wg.Go(func() { s.leadWork(ctx) })
 		}
 	}
+	if s.config.Mail != nil {
+		for range 2 {
+			wg.Go(func() { s.mailWork(ctx) })
+		}
+	}
 	for range max(s.config.Parallel, 1) {
 		wg.Go(func() { s.work(ctx) })
 	}
@@ -302,7 +417,7 @@ func (s *Server) notify() {
 }
 
 func (s *Server) work(ctx context.Context) {
-	ready := true
+	ready, updatesFirst := true, false
 	for ctx.Err() == nil {
 		// Leave jobs in the queue while the engine is away, rather than using up
 		// their attempts.
@@ -311,20 +426,27 @@ func (s *Server) work(ctx context.Context) {
 				slog.Error("engine is not ready; jobs will wait", "error", err)
 			}
 			ready = false
-			select {
-			case <-ctx.Done():
-			case <-time.After(10 * time.Second):
-			}
+			pause(ctx)
 			continue
 		}
 		if !ready {
 			slog.Info("engine is ready again")
 			ready = true
 		}
-		job, err := s.store.NextJob(ctx)
+		// Take turns, so that neither new songs nor updates keep the others waiting.
+		next, other := s.nextJob, s.nextUpdate
+		if updatesFirst {
+			next, other = other, next
+		}
+		err := next(ctx)
 		if err == nil {
-			s.notify() // there may be more for another worker
-			s.process(ctx, job)
+			updatesFirst = !updatesFirst
+			continue
+		}
+		if errors.Is(err, store.ErrNotFound) {
+			err = other(ctx)
+		}
+		if err == nil {
 			continue
 		}
 		if !errors.Is(err, store.ErrNotFound) && ctx.Err() == nil {
@@ -338,18 +460,37 @@ func (s *Server) work(ctx context.Context) {
 	}
 }
 
+// nextJob processes the next song in the queue, if there is one.
+func (s *Server) nextJob(ctx context.Context) error {
+	job, err := s.store.NextJob(ctx)
+	if err == nil {
+		s.notify() // there may be more for another worker
+		s.process(ctx, job)
+	}
+	return err
+}
+
+// nextUpdate does the same for songs to be updated.
+func (s *Server) nextUpdate(ctx context.Context) error {
+	job, err := s.store.NextUpdate(ctx)
+	if err == nil {
+		s.notify()
+		s.processUpdate(ctx, job)
+	}
+	return err
+}
+
+// pause waits before something is tried again.
+func pause(ctx context.Context) {
+	select {
+	case <-ctx.Done():
+	case <-time.After(10 * time.Second):
+	}
+}
+
 func (s *Server) process(parent context.Context, job store.Job) {
-	ctx, cancel := context.WithCancel(parent)
-	defer cancel()
-	s.mu.Lock()
-	s.running[job.ID] = cancel
-	s.mu.Unlock()
-	defer func() {
-		s.mu.Lock()
-		delete(s.running, job.ID)
-		delete(s.progress, job.ID)
-		s.mu.Unlock()
-	}()
+	ctx, end := s.begin(parent, job.ID, separating)
+	defer end()
 
 	start := time.Now()
 	result, err := s.separate(ctx, job)
@@ -368,10 +509,7 @@ func (s *Server) process(parent context.Context, job store.Job) {
 		if err := s.store.Requeue(parent, job.ID); err != nil {
 			slog.Error("requeue job", "job", job.ID, "error", err)
 		}
-		select {
-		case <-parent.Done():
-		case <-time.After(10 * time.Second):
-		}
+		pause(parent)
 		return
 	}
 	switch err := s.store.FinishJob(parent, job.ID, result, code); {
@@ -395,21 +533,18 @@ func (s *Server) separate(ctx context.Context, job store.Job) (engine.Result, er
 	return s.engine.Separate(ctx, engine.Request{
 		Input: filepath.Join(s.dir, job.ID, "input"), OutDir: filepath.Join(s.dir, job.ID),
 		Model: model, Formats: stemFormats, MaxDuration: s.config.MaxDuration,
-	}, func(p engine.Progress) {
-		s.mu.Lock()
-		s.progress[job.ID] = p
-		s.mu.Unlock()
-	})
+	}, func(p engine.Progress) { s.report(job.ID, separating, p) })
 }
 
 // removeFiles deletes everything stored for a job, stopping it first.
 func (s *Server) removeFiles(id string) {
 	s.mu.Lock()
-	cancel := s.running[id]
-	s.mu.Unlock()
-	if cancel != nil {
-		cancel()
+	for _, kind := range []string{separating, leading, updating} {
+		if cancel := s.running[activity{id, kind}]; cancel != nil {
+			cancel()
+		}
 	}
+	s.mu.Unlock()
 	if err := os.RemoveAll(filepath.Join(s.dir, filepath.Base(id))); err != nil {
 		slog.Error("remove job files", "job", id, "error", err)
 	}

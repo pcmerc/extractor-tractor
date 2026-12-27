@@ -20,7 +20,9 @@ import (
 )
 
 func cmdUser(ctx context.Context, args []string) error {
-	flags := newFlags("user", "add|list|password|disable|enable|delete [options] [NAME]", "Manage the web application's accounts. Passwords are asked for, or read from standard input.")
+	flags := newFlags("user", "add|list|password|one-step|admin|not-admin|disable|enable|delete [options] [NAME]", "Manage the web application's accounts. Passwords are asked for, or read from standard input.\n"+
+		"\"one-step\" is for somebody who lost their phone and their recovery codes: it removes their authenticator app and passkeys,\nso that the password alone is enough. Make sure that it is really them who asks.\n"+
+		"\"admin\" lets somebody look after accounts, invites and reported songs on the website.")
 	dataDir := flags.String("data-dir", webDir(), "the web application's data `folder`")
 	rest, err := parse(flags, args)
 	if err != nil {
@@ -79,6 +81,20 @@ func cmdUser(ctx context.Context, args []string) error {
 			return err
 		}
 		fmt.Printf("Changed the password of %s and signed them out everywhere.\n", user.Username)
+	case "one-step":
+		if err := db.RemoveSecondStep(ctx, user.ID); err != nil {
+			return err
+		}
+		fmt.Printf("%s can sign in with the password alone.\n", user.Username)
+	case "admin", "not-admin":
+		if err := db.SetAdmin(ctx, user.ID, action == "admin"); err != nil {
+			return err
+		}
+		if action == "admin" {
+			fmt.Printf("%s is an admin now. A second step for signing in is a good idea for them.\n", user.Username)
+		} else {
+			fmt.Printf("%s is no longer an admin.\n", user.Username)
+		}
 	case "disable", "enable":
 		if err := db.SetDisabled(ctx, user.ID, action == "disable"); err != nil {
 			return err
@@ -108,13 +124,27 @@ func listUsers(ctx context.Context, db *store.Store) error {
 		return err
 	}
 	table := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(table, "NAME\tCREATED\tSTATE")
+	fmt.Fprintln(table, "NAME\tCREATED\tSTATE\tSIGN-IN\tROLE")
 	for _, user := range users {
 		state := "active"
 		if user.Disabled {
 			state = "disabled"
 		}
-		fmt.Fprintf(table, "%s\t%s\t%s\n", user.Username, user.CreatedAt.Format(time.DateOnly), state)
+		security, err := db.Security(ctx, user.ID)
+		if err != nil {
+			return err
+		}
+		role := "user"
+		if admin, err := db.IsAdmin(ctx, user.ID); err != nil {
+			return err
+		} else if admin {
+			role = "admin"
+		}
+		steps := "password"
+		if security.SecondStep() {
+			steps = "two steps"
+		}
+		fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\n", user.Username, user.CreatedAt.Format(time.DateOnly), state, steps, role)
 	}
 	return table.Flush()
 }

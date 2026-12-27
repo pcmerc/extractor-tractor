@@ -59,14 +59,14 @@ export class Memory {
   }
 
   // Sends what is waiting. The page may be about to go away.
-  flush() {
+  async flush() {
     clearTimeout(this.timer);
     this.timer = undefined;
     if (!this.waiting) return;
     const player = this.waiting;
     this.waiting = null;
     // Not worth a message: the next change tries again.
-    api("PATCH", this.path, { player }, { keepalive: true }).catch((error) => console.warn("saving the settings failed:", error.message));
+    await api("PATCH", this.path, { player }, { keepalive: true }).catch((error) => console.warn("saving the settings failed:", error.message));
   }
 
   // Saves the sections now, or throws.

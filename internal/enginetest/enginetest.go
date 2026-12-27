@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -57,10 +58,16 @@ func fake(mode string, args []string) int {
 	var job struct {
 		Mix, Out, Device string
 		Sources          []string
+		Tracks           map[string]string
 	}
 	line, _ := bufio.NewReader(os.Stdin).ReadBytes('\n')
 	if json.Unmarshal(line, &job) != nil {
 		return 2
+	}
+	if job.Tracks != nil { // an update
+		fmt.Println(`{"type":"progress","stage":"analysing","fraction":0}`)
+		job.Sources = slices.Sorted(maps.Keys(job.Tracks))
+		job.Mix = job.Tracks[job.Sources[0]]
 	}
 	fmt.Println(`{"type":"progress","stage":"loading","fraction":0}`)
 	fmt.Println(`noise from a library`)
@@ -89,7 +96,7 @@ func fake(mode string, args []string) int {
 	}
 	var stems []engine.Stem
 	for i, name := range job.Sources {
-		if os.WriteFile(filepath.Join(job.Out, name+".f32"), data, 0o600) != nil {
+		if job.Tracks == nil && os.WriteFile(filepath.Join(job.Out, name+".f32"), data, 0o600) != nil {
 			return 2
 		}
 		if mode == Lies && i == 0 {
@@ -118,7 +125,7 @@ func fake(mode string, args []string) int {
 	json.NewEncoder(os.Stdout).Encode(map[string]any{
 		"type": "result", "stems": stems, "parts": parts, "unsplit": unsplit, "bpm": 120, "first_beat": 0.25, "beats": []float64{0.25, 0.75, 1.25, 1.75, 2.25, 2.75},
 		"key": music.Key{Root: 9, Minor: true}, "chords": []music.Chord{{Start: 0, Root: 9, Kind: music.Min}, {Start: 1.25, Root: 5, Kind: music.Maj}},
-		"sections": []music.Section{{Start: 0, Kind: music.Intro}, {Start: 1, Kind: music.Verse}},
+		"sections": []music.Section{{Start: 0, Kind: music.Intro}, {Start: 1, Kind: music.Verse}}, "tuning": -20,
 	})
 	return 0
 }

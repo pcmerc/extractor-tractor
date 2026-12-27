@@ -84,6 +84,21 @@ def test_chords_and_key(detune):
     assert np.abs(np.array([c["start"] for c in chords]) - np.arange(0, 16, 2)).max() < 0.3
 
 
+@pytest.mark.parametrize("detune", [0, 0.2, -0.35])
+def test_tuning(detune):
+    audio, bass = band([(9, MIN), (5, MAJ), (0, MAJ), (7, MAJ)], 2, detune)
+    # Some overtones are naturally flat, which pulls the result down a little.
+    assert abs(analyze.find_notes(audio, bass, RATE).tuning - 100 * detune) <= 3
+
+
+def test_no_tuning_when_the_notes_disagree():
+    noise = np.random.default_rng(1).normal(0, 0.1, RATE * 10).astype(np.float32)
+    assert analyze.find_notes(noise, None, RATE).tuning is None
+    # Notes between the keys of a piano, such as those of an out-of-tune one.
+    audio = sum(band([(0, MAJ)], 8, detune)[0] for detune in (0, 0.25, 0.5, 0.75))
+    assert analyze.find_notes(audio, None, RATE).tuning is None
+
+
 def test_sevenths_and_no_beats():
     audio, _ = band([(2, MIN7), (7, SEVEN), (0, MAJ7), (0, MAJ7)], 2)
     key, chords = chords_of(audio, None, [])

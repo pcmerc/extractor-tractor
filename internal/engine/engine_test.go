@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"io"
+	"maps"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -93,6 +96,90 @@ func TestSeparate(t *testing.T) {
 				t.Errorf("too little progress: %v", stages)
 			}
 		})
+	}
+}
+
+// tracks separates a song and returns its stems.
+func tracks(t *testing.T, req engine.Request) map[string]string {
+	t.Helper()
+	req.Formats = req.Formats[:1]
+	if _, err := enginetest.New(t, enginetest.Narrow).Separate(t.Context(), req, func(engine.Progress) {}); err != nil {
+		t.Fatal(err)
+	}
+	paths := map[string]string{}
+	for _, stem := range req.Model.Stems {
+		paths[stem] = filepath.Join(req.OutDir, stem+"."+req.Formats[0].Ext)
+	}
+	return paths
+}
+
+// A song from an older engine gets what is new, and its stems stay as they are.
+func TestUpdate(t *testing.T) {
+	song := request(t, enginetest.Song(t, "mp3"))
+	stems := tracks(t, song)
+	for name, backend := range backends(t, enginetest.Works) {
+		t.Run(name, func(t *testing.T) {
+			req := engine.UpdateRequest{Tracks: stems, OutDir: t.TempDir(), Model: song.Model, Formats: song.Formats, MaxDuration: song.MaxDuration}
+			stages := map[string]bool{}
+			result, err := backend.Update(t.Context(), req, func(p engine.Progress) {
+				stages[p.Stage] = true
+				if p.Fraction < 0 || p.Fraction > 1 {
+					t.Errorf("progress %+v", p)
+				}
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.Analysis != engine.Analysis || result.Tuning == nil || len(result.Parts) != 2 || len(result.Stems) != 6 || result.Seconds < 2.9 {
+				t.Errorf("unexpected result %+v", result)
+			}
+			var files []string
+			entries, _ := os.ReadDir(req.OutDir)
+			for _, entry := range entries {
+				files = append(files, entry.Name())
+			}
+			if !slices.Equal(files, []string{"guitar-middle.flac", "guitar-middle.mp3", "guitar-sides.flac", "guitar-sides.mp3"}) {
+				t.Errorf("got %q", files)
+			}
+			if !stages[engine.StageDecoding] && name == "local" || !stages[engine.StageSending] && name == "remote" {
+				t.Errorf("stages %v", stages)
+			}
+
+			// Tracks that are missing, damaged or something else entirely.
+			junk := filepath.Join(t.TempDir(), "junk")
+			os.WriteFile(junk, []byte("this is not music, sorry"), 0o600)
+			for want, change := range map[string]map[string]string{engine.CodeUnsupported: {"bass": junk}, engine.CodeFailed: {"bass": ""}} {
+				req.Tracks = maps.Clone(stems)
+				maps.Copy(req.Tracks, change)
+				if _, err := backend.Update(t.Context(), req, func(engine.Progress) {}); engine.Code(err) != want {
+					t.Errorf("got %v, want %s", err, want)
+				}
+			}
+			req.Tracks, req.MaxDuration = stems, time.Second
+			if _, err := backend.Update(t.Context(), req, func(engine.Progress) {}); name == "local" && engine.Code(err) != engine.CodeTooLong {
+				t.Errorf("too long: %v", err)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			if _, err := backend.Update(ctx, req, func(engine.Progress) {}); !errors.Is(err, context.Canceled) {
+				t.Errorf("cancelled: %v", err)
+			}
+		})
+	}
+}
+
+// Older engines don't know about updates.
+func TestUpdateWithOlderEngine(t *testing.T) {
+	song := request(t, enginetest.Song(t, "mp3"))
+	web := httptest.NewServer(http.NewServeMux())
+	defer web.Close()
+	remote, err := engine.NewRemote(web.URL, token, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := engine.UpdateRequest{Tracks: tracks(t, song), OutDir: t.TempDir(), Model: song.Model, Formats: song.Formats, MaxDuration: song.MaxDuration}
+	if _, err := remote.Update(t.Context(), req, func(engine.Progress) {}); engine.Code(err) != engine.CodeOutdated {
+		t.Errorf("got %v", err)
 	}
 }
 
@@ -300,6 +387,53 @@ func TestServerLimitsAndCleanup(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 }
+
+// Clients of an engine choose neither names nor numbers of files.
+func TestServerRefusesOddUpdates(t *testing.T) {
+	song, _ := os.ReadFile(enginetest.Song(t, "flac"))
+	web, dir := serve(t, enginetest.New(t, enginetest.Works), engine.ServerLimits{})
+	send := func(size int, names ...string) int {
+		t.Helper()
+		var body strings.Builder
+		form := multipart.NewWriter(&body)
+		for _, name := range names {
+			part, _ := form.CreateFormFile(name, "x.flac")
+			part.Write(song)
+			io.CopyN(part, zeros{}, int64(size))
+		}
+		form.Close()
+		req, _ := http.NewRequest("POST", web.URL+"/v1/updates?model=4stem&formats=flac", strings.NewReader(body.String()))
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", form.FormDataContentType())
+		response, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response.Body.Close()
+		return response.StatusCode
+	}
+	for name, names := range map[string][]string{
+		"none": {}, "missing": {"drums", "bass", "other"}, "twice": {"drums", "drums", "bass", "other", "vocals"},
+		"path": {"drums", "bass", "other", "../vocals"}, "more": {"drums", "bass", "other", "vocals", "guitar"},
+	} {
+		if got := send(0, names...); got != http.StatusBadRequest {
+			t.Errorf("%s: got %d", name, got)
+		}
+	}
+	if got := send(30<<20, "drums", "bass", "other", "vocals"); got != http.StatusRequestEntityTooLarge {
+		t.Errorf("large: got %d", got)
+	}
+	if left, _ := filepath.Glob(filepath.Join(dir, "*", "*")); len(left) != 0 {
+		t.Errorf("files left behind: %v", left)
+	}
+	if got := send(0, "drums", "bass", "other", "vocals"); got != http.StatusCreated {
+		t.Errorf("complete: got %d", got)
+	}
+}
+
+type zeros struct{}
+
+func (zeros) Read(p []byte) (int, error) { clear(p); return len(p), nil }
 
 func TestRemoteDoesNotFollowRedirects(t *testing.T) {
 	leaked := false

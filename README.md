@@ -9,6 +9,8 @@ everything else, so that you can mute your own part and play along.
   export of your own backing track.
 - **Key and chords**, found in the recording and shown while the song plays, also
   for a guitar with a capo or a trumpet. You can correct them by hand.
+- **Tuning:** says how far the recording is from concert pitch, and corrects it with
+  one click, so that you don't have to retune your instrument.
 - **Two guitars apart**: many recordings have one guitar in the middle and another at
   the sides, which can then be muted one by one.
 - **Suggested sections**: the likely verses and choruses, ready to loop.
@@ -53,7 +55,9 @@ extractor-tractor mix -mute guitar -speed 0.8 -key -2 "My Song - stems"
 
 If the guitar track can be [split further](#two-guitars-apart), its parts are in the
 folder `guitar parts`. `mix` knows them too: `-mute guitar-middle` leaves the
-guitar at the sides.
+guitar at the sides. Songs that you separated with an older version get what newer
+ones find out with `extractor-tractor update "My Song - stems"`; the tracks stay as
+they are.
 
 `-model` chooses what to split into:
 
@@ -167,10 +171,15 @@ Then open <http://localhost:8080>.
   your own songs are stored with the song on the server. For songs that someone
   shared with you, they stay in your browser until you sign out.
 
-Songs that were separated by version 0.2 or older have no beats and chords, and
-those from before version 0.6 no suggested sections. Without beats, the metronome
-clicks evenly at the song's tempo, which can drift from the band. Upload such a
-song again to change that.
+### Songs from older versions
+
+New versions find out more about a song. Songs that are here already get that too,
+without being uploaded again: choose *Update* on the song's page, or *Update all* in
+your list. It takes less time than separating a song, and you can go on playing
+meanwhile. The tracks, your sections, corrected chords, settings, setlists and links
+stay. Songs from before version 0.8 get the tuning, those from before 0.7 also the
+[guitar in two parts](#two-guitars-apart), and older ones the chords, suggested
+sections and beats for the metronome.
 
 ### Your songs
 
@@ -238,6 +247,19 @@ minor were right 77% of the time, and the key in 131 of them. The same recording
 helped to tune the program, so expect a bit less. Songs with nothing but drums or
 voices get no chords.
 
+### Tuning
+
+Old recordings, live ones and those that were sped up are often a bit higher or lower
+than an instrument that is tuned to A = 440 Hz. The player says by how much, in cents:
+100 are a semitone. *Correct it* brings the song to concert pitch. You can also enter
+any number up to 50, for example to match a piano that you can't tune. This is part of
+*Save this mix* too. On the command line, `separate` says which `mix -key` corrects it.
+
+In a test with 14 recordings that were shifted on purpose, the shift was found to
+within 2 cents, which nobody can hear. Songs where the instruments don't agree, or
+with little but drums and voices, show no tuning. A recording that is about half a
+semitone off could be meant either way, so check that the key is what you expect.
+
 ### Two guitars apart
 
 With the model `6stem`, the guitar track is split once more, by where it sounds: in
@@ -251,8 +273,6 @@ the sides, but not always. In a test with 43 rock songs that have a guitar:
   things. In the others they are mostly one guitar that was recorded twice or has an
   effect.
 - 15 could not, because the whole guitar sounds from the same place. The player says so.
-
-Songs from before version 0.7 have to be uploaded again for this.
 
 #### Lead and rhythm with Music.AI
 
@@ -328,12 +348,38 @@ them yourself with `docker compose build`.
 limits, such as upload size and songs per day, are options of `serve`; see
 `extractor-tractor serve -h`.
 
-**Accounts:** `extractor-tractor user` lists, blocks and deletes accounts and
-resets passwords. **Updates:** `docker compose pull`, then
+**Accounts:** the admin page, or `extractor-tractor user` on the server, which lists,
+blocks and deletes accounts and helps people who can't sign in. **Updates:** `docker compose pull`, then
 `docker compose up -d`. **Backups:** the volume `extractor-tractor_data` holds
-accounts and songs. **Disk space:** a song takes roughly 30 to 60 MB per minute. Kept
+accounts and songs. Keep the file `secrets.key` in it private: without it, nobody can sign
+in with an authenticator app. **Disk space:** a song takes roughly 30 to 60 MB per minute. Kept
 songs stay, so plan for up to `MAX_KEPT` songs per user. Uploads are refused when
 less than 5 GB is left.
+
+### Signing in
+
+Users look after their account under their name at the top of the page.
+
+- **Recovery codes** are the way back in after a forgotten password, and they need
+  nothing from you. Users make ten of them, each works once, and the page reminds
+  people who have none.
+- **A link by e-mail** needs a mail server. Users add their address, confirm it, and
+  can then ask for a link to a new password. They also hear when something about
+  their account changes. Set `MAIL_SERVER`, `MAIL_FROM` and `MAIL_PASSWORD_FILE` in
+  `.env`, or:
+
+  ```bash
+  extractor-tractor serve -mail-server smtp://user@mail.example.com:587 -mail-from "Stems <stems@example.com>" -mail-password-file mail-password
+  ```
+- **A second step** is up to each user: codes from an authenticator app, passkeys
+  (fingerprint, face, PIN or a security key), or both. A new password by code or
+  link doesn't skip it. Passkeys belong to the address of your site: after moving to
+  another domain, users need their app or a recovery code and make new ones.
+
+Somebody who has lost everything needs you. An admin can make a link to a new password
+on the website, `extractor-tractor user password NAME` sets one, and
+`extractor-tractor user one-step NAME` turns their second step off. Make sure that it is
+really them who asks.
 
 ### Sharing songs
 
@@ -348,13 +394,37 @@ By default only people with an account can open links. `SHARING=anyone` in
 feature. Links that exist when you turn it off stop working, until you turn it
 on again.
 
+### Looking after the site
+
+Make yourself an admin, on the server:
+
+```bash
+docker compose exec web extractor-tractor user admin NAME
+```
+
+Then *Admin* appears at the top of the page. There you
+
+- deal with reported songs,
+- see the accounts, with their number of songs, the space they take and the day of their
+  last visit; block or delete them, or make a link to a new password,
+- make invites.
+
+Everybody who can open a shared song can report it, with a reason. You can then listen to
+it and leave it alone, end the link for good, delete the song or block its owner. Owners
+are told what happened, but not who reported it. With a mail server, admins hear about new
+reports.
+
+Admins can't see which songs people have or listen to them. The only exception is a shared
+song that somebody reported, until the report is dealt with. Admins can't change each
+other's accounts either: that takes the command line, like `user not-admin NAME`.
+
 ### Your responsibility
 
 If strangers can use your site, you are responsible for what they upload. Songs
 are private to each user unless they share them, and deleted after a week unless
 their user keeps them, which limits the problem but doesn't remove it. `MAX_KEPT=0`
-in `.env` turns keeping off. Consider terms of use and a contact
-address for complaints.
+in `.env` turns keeping off. Look at the reports, and consider terms of use and a contact
+address for complaints from people who don't have the link to a song.
 
 ## Practice coach
 
@@ -406,6 +476,7 @@ python -m pytest worker
 | `internal/catalog` | the models, pinned by hash |
 | `internal/coach` | practice coach |
 | `internal/musicai` | lead and rhythm guitar from Music.AI |
+| `internal/auth`, `internal/mail` | passwords, codes and passkeys; messages to users |
 | `internal/music` | names of keys, chords and sections |
 | `worker` | the Python part that runs the model |
 

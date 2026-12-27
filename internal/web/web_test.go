@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -26,6 +27,8 @@ import (
 	"github.com/pcmerc/extractor-tractor/internal/coach"
 	"github.com/pcmerc/extractor-tractor/internal/engine"
 	"github.com/pcmerc/extractor-tractor/internal/enginetest"
+	"github.com/pcmerc/extractor-tractor/internal/mail"
+	"github.com/pcmerc/extractor-tractor/internal/musicaitest"
 	"github.com/pcmerc/extractor-tractor/internal/store"
 )
 
@@ -313,20 +316,29 @@ func TestWholeJourney(t *testing.T) {
 }
 
 func TestEveryPrivateRouteNeedsSignIn(t *testing.T) {
-	a, _ := startWithService(t, enginetest.Works)
+	a := startLocalhost(t, func(config *Config) {
+		config.MusicAI = musicaitest.New(t).Client()
+		config.Mail, _ = mail.New(mail.Config{Server: "smtp://localhost", From: "stems@example.com"})
+	})
+	open := []string{
+		"GET /{$}", "GET /assets/{path...}", "GET /api/session", "POST /api/register", "POST /api/login", "POST /api/login/second", "POST /api/logout",
+		"POST /api/reset", "POST /api/reset/check", "POST /api/reset/request", "POST /api/email/check", "POST /api/email/confirm",
+	}
 	c := a.client()
-	for _, target := range []string{
-		"GET /api/musicai", "PUT /api/musicai/key", "DELETE /api/musicai/key", "POST /api/musicai/songs/x",
-		"GET /api/jobs", "POST /api/jobs?model=6stem", "GET /api/jobs/x", "DELETE /api/jobs/x", "GET /api/jobs/x/stems/drums.mp3",
-		"GET /api/jobs/x/archive", "PATCH /api/jobs/x/practice", "POST /api/jobs/x/coach", "POST /api/jobs/x/share", "DELETE /api/jobs/x/share",
-		"PATCH /api/jobs/x", "GET /api/setlists", "POST /api/setlists", "PUT /api/setlists/x", "DELETE /api/setlists/x",
-		"PUT /api/jobs/x/keep", "DELETE /api/jobs/x/keep", "PUT /api/jobs/x/chords", "DELETE /api/jobs/x/chords",
-		"GET /api/shared/x", "GET /api/shared/x/stems/drums.mp3", "GET /api/shared/x/archive", "POST /api/account/password", "POST /api/account/delete",
-	} {
-		method, path, _ := strings.Cut(target, " ")
-		if status, _, _ := c.send(method, path, strings.NewReader("{}"), nil); status != http.StatusUnauthorized {
-			t.Errorf("%s: got %d", target, status)
+	private := 0
+	for _, pattern := range a.server.patterns {
+		if slices.Contains(open, pattern) {
+			continue
 		}
+		private++
+		method, path, _ := strings.Cut(pattern, " ")
+		path = regexp.MustCompile(`{\w+}`).ReplaceAllString(strings.Replace(path, "{file}", "drums.mp3", 1), "x")
+		if status, _, _ := c.send(method, path, strings.NewReader("{}"), nil); status != http.StatusUnauthorized {
+			t.Errorf("%s: got %d", pattern, status)
+		}
+	}
+	if private < 40 {
+		t.Errorf("found only %d private routes", private)
 	}
 }
 
@@ -348,14 +360,14 @@ func TestPractice(t *testing.T) {
 		}
 		return view
 	}
-	if view := get(alice, path); view.Practice != nil || len(view.Beats) != 6 {
+	if view := get(alice, path); view.Practice != nil || len(view.Beats) != 6 || view.Tuning == nil || *view.Tuning != -20 {
 		t.Errorf("new song: %+v", view)
 	}
 
 	// settings returns valid ones with some values replaced.
 	settings := func(change map[string]any) map[string]any {
 		player := map[string]any{
-			"tracks": []any{map[string]any{"name": "guitar", "mute": true, "solo": false, "volume": 0.5}}, "rate": 0.75, "semitones": -2,
+			"tracks": []any{map[string]any{"name": "guitar", "mute": true, "solo": false, "volume": 0.5}}, "rate": 0.75, "semitones": -2, "cents": 20,
 			"loop": map[string]any{"start": 1, "end": 2.5}, "loopOn": true, "beats": 4, "bpm": 120, "tapped": nil, "metronome": true, "click": 0.7,
 			"trainer": map[string]any{"from": 0.7, "to": 1, "step": 0.05, "every": 2}, "instrument": "capo3",
 		}
@@ -372,7 +384,7 @@ func TestPractice(t *testing.T) {
 		t.Fatalf("sections: %d %v", status, reply)
 	}
 	view := get(alice, path)
-	if view.Practice == nil || view.Practice.Player.Rate != 0.75 || !view.Practice.Player.Tracks[0].Mute || view.Practice.Player.Loop.End != 2.5 || view.Practice.Player.Instrument != "capo3" ||
+	if view.Practice == nil || view.Practice.Player.Rate != 0.75 || view.Practice.Player.Cents != 20 || !view.Practice.Player.Tracks[0].Mute || view.Practice.Player.Loop.End != 2.5 || view.Practice.Player.Instrument != "capo3" ||
 		len(view.Practice.Sections) != 1 || view.Practice.Sections[0] != (section{"Solo", 1, 2}) {
 		t.Errorf("got %+v", view.Practice)
 	}
@@ -390,6 +402,8 @@ func TestPractice(t *testing.T) {
 	bad := map[string]map[string]any{
 		"rate":            settings(map[string]any{"rate": 9}),
 		"semitones":       settings(map[string]any{"semitones": 13}),
+		"cents":           settings(map[string]any{"cents": 51}),
+		"half a cent":     settings(map[string]any{"cents": 0.5}),
 		"track":           settings(map[string]any{"tracks": []any{map[string]any{"name": "<script>", "volume": 1}}}),
 		"volume":          settings(map[string]any{"tracks": []any{map[string]any{"name": "bass", "volume": 2}}}),
 		"many tracks":     settings(map[string]any{"tracks": slices.Repeat([]any{map[string]any{"name": "bass", "volume": 1}}, 9)}),
@@ -894,5 +908,29 @@ func TestCleanTitle(t *testing.T) {
 	}
 	if got := fileName(`..a/b:c"d`); got != "a_b_c_d" {
 		t.Errorf("got %q", got)
+	}
+}
+
+func TestRequestsAreLimited(t *testing.T) {
+	a := start(t, enginetest.New(t, enginetest.Works), nil)
+	c := a.client()
+	last := func(path string, times int) (status int) {
+		for range times {
+			status, _, _ = c.send("GET", path, nil, nil)
+		}
+		return status
+	}
+	// A band that opens the page at once, behind one address.
+	if status := last("/assets/app.js", 300); status != http.StatusOK {
+		t.Errorf("files: got %d", status)
+	}
+	if status := last("/api/session", 1); status != http.StatusOK {
+		t.Errorf("after many files: got %d", status)
+	}
+	if status := last("/api/session", 200); status != http.StatusTooManyRequests {
+		t.Errorf("many requests: got %d", status)
+	}
+	if status := last("/assets/app.js", 1200); status != http.StatusTooManyRequests {
+		t.Errorf("too many files: got %d", status)
 	}
 }

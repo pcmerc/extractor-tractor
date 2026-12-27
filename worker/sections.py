@@ -11,7 +11,7 @@ from collections.abc import Iterable
 
 import numpy as np
 
-from analyze import even_rows
+from analyze import Notes, even_rows
 
 KINDS = ("intro", "verse", "chorus", "bridge", "instrumental", "outro")
 
@@ -50,7 +50,7 @@ WEIGHTS = np.array([
 FEWEST, MOST = 48, 4000  # beats of a song that has sections
 
 
-def find_sections(stems: Iterable[tuple[str, np.ndarray]], notes: tuple[np.ndarray, np.ndarray, float] | None, rate: int, beats: list[float]) -> list[dict]:
+def find_sections(stems: Iterable[tuple[str, np.ndarray]], notes: Notes | None, rate: int, beats: list[float]) -> list[dict]:
     """Return the sections of a song, each {"start", "kind"}, or none for a very
     short or long one. They cover the whole song.
 
@@ -85,7 +85,7 @@ def find_sections(stems: Iterable[tuple[str, np.ndarray]], notes: tuple[np.ndarr
     if notes is None:
         pitches = np.zeros((len(steps), 1))
     else:
-        upper, lower, fps = notes
+        upper, lower, fps, _ = notes
         pitches = np.concatenate([centred(even_rows(per_step(row, fps, steps))) for row in (upper, lower)], axis=1)
     colour = centred(np.log(colour + 1e-6 * colour.max()))
     colour /= (colour.std(axis=0) + 1e-6) * np.sqrt(colour.shape[1])
