@@ -32,7 +32,9 @@ type playerSettings struct {
 	Cents     int             `json:"cents"` // to correct the tuning of the recording
 	Loop      *span           `json:"loop"`
 	LoopOn    bool            `json:"loopOn"`
-	Beats     int             `json:"beats"` // of the count-in
+	Free      bool            `json:"free"`     // loops don't have to be on the beat
+	LoopStep  int             `json:"loopStep"` // how many beats a loop moves, or 0 for the usual number
+	Beats     int             `json:"beats"`    // of the count-in
 	BPM       float64         `json:"bpm"`
 	Tapped    *float64        `json:"tapped"` // when the user tapped a beat
 	Metronome bool            `json:"metronome"`
@@ -91,7 +93,7 @@ func (p *playerSettings) check(job store.Job) error {
 	tracks := slices.Concat(job.Result.Stems, parts(job))
 	ok := len(p.Tracks) <= len(tracks) && (p.Split == "" || p.Split == splitSides || p.Split == splitLead) && between(p.Rate, 0.5, 1.5) && p.Semitones >= -12 && p.Semitones <= 12 && p.Cents >= -maxCents && p.Cents <= maxCents &&
 		(p.Loop == nil || p.Loop.valid(job.Result.Seconds)) && (p.Loop != nil || !p.LoopOn) &&
-		p.Beats >= 0 && p.Beats <= 8 && (p.BPM == 0 || between(p.BPM, 30, 300)) &&
+		p.LoopStep >= 0 && p.LoopStep <= 16 && p.Beats >= 0 && p.Beats <= 8 && (p.BPM == 0 || between(p.BPM, 30, 300)) &&
 		(p.Tapped == nil || between(*p.Tapped, 0, job.Result.Seconds+0.1)) && between(p.Click, 0, 1) &&
 		between(p.Trainer.From, 0.5, 1.5) && between(p.Trainer.To, 0.5, 1.5) && between(p.Trainer.Step, 0.01, 0.5) &&
 		p.Trainer.Every >= 1 && p.Trainer.Every <= 20 && p.Instrument.Valid()

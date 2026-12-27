@@ -132,6 +132,24 @@ as if it were already taken over.
 Tokens and API keys are read from files, not from options or environment
 variables, where other programs could see them, and are never logged.
 
+## Backups
+
+- A backup holds everything the web application keeps, including `secrets.key` and
+  `cookie.key`, and isn't encrypted. Whoever has it can read all songs and addresses, try
+  out passwords against their hashes, and make the codes of the authenticator apps.
+- Sessions and links to a new password are left out, so nobody is signed in with a backup,
+  or signed in again by a restore.
+- The program creates its files so that only the user it runs as can read them. If you
+  redirect its output, that is up to your shell; see `umask` in the README.
+- A backup that is restored may have been anywhere. Only the files that belong in one are
+  accepted, under names that can't lead out of the folder, and links are refused. Checksums
+  show whether it is damaged or cut off. They don't show who made it: somebody who can
+  change the file can also change them, and add an account, for example. Restore only
+  backups that were in safe hands.
+- Restoring undoes what happened since: a password that was changed because somebody knew
+  it counts again, and so do accounts that were blocked or deleted, and links that were
+  ended. Repeat what mattered.
+
 ## What this doesn't cover
 
 - With a GPU, the engine can reach the GPU's driver, which is part of the host's

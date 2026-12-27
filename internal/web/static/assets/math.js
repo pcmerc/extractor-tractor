@@ -7,6 +7,12 @@ export function clock(seconds) {
   return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, "0")}`;
 }
 
+// With tenths of a second, for places that matter more exactly.
+export function fineClock(seconds) {
+  const tenths = Math.max(0, Math.round(seconds * 10));
+  return `${clock(Math.floor(tenths / 10))}.${tenths % 10}`;
+}
+
 // Where in the song we are, `elapsed` seconds of listening after starting at
 // `offset`. `loop` is {start, end} or null.
 export function songPosition(offset, elapsed, rate, loop, duration) {
@@ -40,7 +46,7 @@ export function passes(offset, elapsed, rate, loop) {
 export const nextSpeed = (rate, { to, step }) => Math.min(to, Math.round((rate + step) * 100) / 100);
 
 // The index of the first number that is not below `value`, in a sorted list.
-function firstFrom(list, value) {
+export function firstFrom(list, value) {
   let low = 0;
   let high = list.length;
   while (low < high) {

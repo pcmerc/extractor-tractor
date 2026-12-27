@@ -39,6 +39,8 @@ Web application:
   serve               run the web application
   user                add, list, block and delete accounts
   invite              create an invite code for a new account
+  backup FILE         save all accounts and songs in one file
+  restore FILE        put them back
 
 Separation engine:
   setup               install the AI engine and download its models
@@ -61,7 +63,7 @@ func main() {
 	defer stop()
 	commands := map[string]func(context.Context, []string) error{
 		"separate": cmdSeparate, "mix": cmdMix, "update": cmdUpdate, "guitars": cmdGuitars, "serve": cmdServe, "engine": cmdEngine,
-		"setup": cmdSetup, "doctor": cmdDoctor, "user": cmdUser, "invite": cmdInvite, "health": cmdHealth,
+		"setup": cmdSetup, "doctor": cmdDoctor, "user": cmdUser, "invite": cmdInvite, "backup": cmdBackup, "restore": cmdRestore, "health": cmdHealth,
 	}
 	name := ""
 	if len(os.Args) > 1 {

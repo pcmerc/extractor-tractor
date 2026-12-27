@@ -259,6 +259,10 @@ ol.songs .song::before { content: counter(song); font: 600 1.5rem/1 "Barlow Cond
 .surface { position: absolute; inset: 0 0 0 var(--controls); z-index: 1; cursor: text; touch-action: pan-y; }
 .playhead { position: absolute; top: 0; bottom: 0; left: calc(var(--at, 0) * 100%); width: 2px; background: var(--ink); pointer-events: none; }
 .region { position: absolute; top: 0; bottom: 0; left: calc(var(--from) * 100%); width: calc((var(--to) - var(--from)) * 100%); background: color-mix(in srgb, var(--accent) 17%, transparent); border-inline: 2px solid var(--accent); pointer-events: none; }
+.grip { position: absolute; top: 0; bottom: 0; width: 1rem; cursor: ew-resize; pointer-events: auto; }
+.grip.start { left: -.6rem; }
+.grip.end { right: -.6rem; }
+@media (pointer: coarse) { .grip { width: 1.6rem; } .grip.start { left: -1.3rem; } .grip.end { right: -1.3rem; } }
 .region.off { background: none; border-inline-style: dashed; opacity: .6; }
 
 .take { display: flex; flex-wrap: wrap; gap: 1.25rem 3rem; }
@@ -278,6 +282,10 @@ summary { cursor: pointer; }
 .log .waiting { color: var(--soft); }
 kbd { font: 600 .8rem/1 Barlow, sans-serif; border: 1px solid var(--line); border-radius: 4px; padding: .1rem .35rem; background: var(--surface); }
 .keys { line-height: 2; }
+.pedal { list-style: none; margin: 0; padding: 0; }
+.pedal li { display: grid; grid-template-columns: minmax(0, 1fr) auto 2.6rem; align-items: center; gap: .3rem; padding: .25rem 0; border-top: 1px solid var(--line); }
+.pedal .none { font-weight: 400; color: var(--soft); }
+.pedal .quiet:disabled { visibility: hidden; }
 @media (hover: none) { .keys { display: none; } }
 
 @media (max-width: 56rem) {
