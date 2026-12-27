@@ -34,3 +34,26 @@ func TestOneStep(t *testing.T) {
 		t.Errorf("got %+v, %v", security, err)
 	}
 }
+
+func TestAdminCommands(t *testing.T) {
+	dir := t.TempDir()
+	db, err := store.Open(t.Context(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	user, _ := db.CreateUser(t.Context(), "anna", "x", "")
+
+	if err := cmdUser(t.Context(), []string{"admin", "-data-dir", dir, "nobody"}); err == nil {
+		t.Error("nobody has an account")
+	}
+	// Twice each, because the second time has nothing to do.
+	for _, command := range []string{"admin", "admin", "not-admin", "not-admin"} {
+		if err := cmdUser(t.Context(), []string{command, "-data-dir", dir, "Anna"}); err != nil {
+			t.Fatal(command, err)
+		}
+		if admin, err := db.IsAdmin(t.Context(), user.ID); err != nil || admin != (command == "admin") {
+			t.Errorf("after %s: admin %v, %v", command, admin, err)
+		}
+	}
+}

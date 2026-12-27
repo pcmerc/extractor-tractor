@@ -424,7 +424,7 @@ If strangers can use your site, you are responsible for what they upload. Songs
 are private to each user unless they share them, and deleted after a week unless
 their user keeps them, which limits the problem but doesn't remove it. `MAX_KEPT=0`
 in `.env` turns keeping off. Look at the reports, and consider terms of use and a contact
-address for complaints from people who don't have an account.
+address for complaints from people who don't have the link to a song.
 
 ## Practice coach
 

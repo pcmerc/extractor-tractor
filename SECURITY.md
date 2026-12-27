@@ -82,9 +82,9 @@ as if it were already taken over.
   Admins can't do anything to each other, so a stolen session of one can't lock out the
   others. What they do is logged, and users are told when their song was removed, its link
   ended, or a link to a new password was made.
-- **An admin can open any account without a second step**, by making a link to a new
-  password. The user is told, but only afterwards. Users who don't want to rely on that
-  can turn on a second step, which only the command line can remove.
+- **An admin can get into any account that has no second step**, by making a link to a new
+  password and using it. The user is told, but only afterwards. Users who don't want to
+  rely on that can turn on a second step, which admins can't remove on the website.
 - Reports hold the reason, what the person wrote and, if they were signed in, their user
   name, but no address of their computer. They are deleted when an admin decides or the
   song goes. They are limited per address, per song and in total.
