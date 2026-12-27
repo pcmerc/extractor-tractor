@@ -8,6 +8,7 @@ import { canKeep, keepLabel, lifetime, toggleKeep } from "./keep.js";
 import { beatGrid, clamp, clock, OUT_OF_TUNE, peaks, tapTempo, tuningText, wav } from "./math.js";
 import { Memory, rememberInstrument, usualInstrument } from "./memory.js";
 import { capos, easiestCapo, isInstrument, keyName, nameSections, up, written } from "./music.js";
+import { reportDialog } from "./report.js";
 import { editSong } from "./setlists.js";
 import { shareDialog } from "./share.js";
 import { isOff, leadDialog, offered, splitNote, splitOf, splits, stageText } from "./split.js";
@@ -26,7 +27,9 @@ const number = (value, low, high, fallback) => (Number.isFinite(value) ? clamp(v
 // `base` is the API address of the song: the user's own, or behind a link.
 // It may have been opened from a `setlist`, whose `bar` leads to the next song. `reopen`
 // opens the page again, with what is new about the song.
-export async function songPage(base, session, { own, setlist, bar, reopen }) {
+// Admins open a reported song in the same player: they come `from` their own page, with
+// a `note` about its owner and the reports at the `top`, and can't download it.
+export async function songPage(base, session, { own, setlist, bar, reopen, from, note, top }) {
   const job = await api("GET", base);
   if (job.state !== "done") throw new Error("It's still being separated. Try again when it's done.");
   const memory = new Memory(job, base, own);
@@ -748,16 +751,16 @@ export async function songPage(base, session, { own, setlist, bar, reopen }) {
   const locked = [seek, chordsControl, settings, surface, saving].filter(Boolean);
 
   const elements = [
-    session.user && h("div", { class: "row between" }, h("a", { class: "back", href: setlist ? `#/set/${setlist.id}` : "#/" }, setlist ? setlist.name : "Your songs"), bar),
+    session.user && h("div", { class: "row between" }, h("a", { class: "back", href: from?.href ?? (setlist ? `#/set/${setlist.id}` : "#/") }, from?.name ?? setlist?.name ?? "Your songs"), bar),
     h("div", { class: "title-row" }, title,
       own ? h("div", { class: "row" }, keepText, canKeep(job, session.limits) && keepButton, session.sharing !== "off" && shareButton, editButton)
-        : h("span", { class: "shared-note" }, "Shared with you")),
-    update,
+        : h("div", { class: "row" }, h("span", { class: "shared-note" }, note ?? "Shared with you"), !note && h("button", { class: "quiet", onclick: () => reportDialog(base) }, "Report"))),
+    top, update,
     h("section", { class: "deck", "aria-label": "Player" },
       h("div", { class: "transport" }, playButton, h("div", { class: "where" }, time, seek)),
       chordsControl, settings, takes.element),
     tracks,
-    h("section", { class: "take" },
+    !top && h("section", { class: "take" },
       saving,
       h("div", {}, h("a", { class: "button", href: `${base}/archive`, download: "" }, "Download all tracks"),
         h("details", {}, h("summary", {}, "Single tracks"), files))),

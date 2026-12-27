@@ -171,7 +171,7 @@ func Open(ctx context.Context, dir string) (*Store, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(8)
-	if _, err := db.ExecContext(ctx, schema+securitySchema); err != nil {
+	if _, err := db.ExecContext(ctx, schema+securitySchema+adminSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("open database: %w", err)
 	}
@@ -358,7 +358,7 @@ func (s *Store) CreateSession(ctx context.Context, userID int64) (string, error)
 	secret, now := auth.NewSecret(), s.now().Unix()
 	_, err := s.db.ExecContext(ctx, `INSERT INTO sessions (hash, user_id, created_at, seen_at) VALUES (?, ?, ?, ?)`,
 		auth.HashSecret(secret), userID, now, now)
-	return secret, err
+	return secret, errors.Join(err, s.saw(ctx, userID))
 }
 
 // SessionUser returns the user of a live session.
@@ -371,8 +371,11 @@ func (s *Store) SessionUser(ctx context.Context, secret string) (User, error) {
 		return User{}, err
 	}
 	// Once an hour is enough, and avoids a write for every request.
-	_, err = s.db.ExecContext(ctx, `UPDATE sessions SET seen_at = ? WHERE hash = ? AND seen_at < ?`, now.Unix(), hash, now.Add(-time.Hour).Unix())
-	return user, err
+	err = changed(s.db.ExecContext(ctx, `UPDATE sessions SET seen_at = ? WHERE hash = ? AND seen_at < ?`, now.Unix(), hash, now.Add(-time.Hour).Unix()))
+	if errors.Is(err, ErrNotFound) {
+		return user, nil
+	}
+	return user, errors.Join(err, s.saw(ctx, user.ID))
 }
 
 // DeleteSession ends a session.

@@ -78,6 +78,7 @@ type Server struct {
 
 	perIP, signIn, signInUser, register, links, musicAI *limiter
 	resets, addresses, codes, mistakes, warnings, files *limiter
+	reports, reportMails                                *limiter
 	uploads, answers, leading                           oneAtATime
 	wake                                                chan struct{}
 	leads                                               chan leadTask
@@ -156,27 +157,29 @@ func New(config Config, db *store.Store, backend engine.Backend) (*Server, error
 	s := &Server{
 		config: config, store: db, engine: backend, dir: dir,
 		host: public.Host, secure: public.Scheme == "https",
-		perIP:      newLimiter(120, 100*time.Millisecond),
-		files:      newLimiter(1000, 20*time.Millisecond),
-		signIn:     newLimiter(10, 20*time.Second),
-		signInUser: newLimiter(20, time.Minute),
-		register:   newLimiter(5, 10*time.Minute),
-		links:      newLimiter(100, 5*time.Second), // opening a song takes 7
-		musicAI:    newLimiter(20, 10*time.Second),
-		resets:     newLimiter(5, 2*time.Minute),
-		addresses:  newLimiter(3, 20*time.Minute),
-		codes:      newLimiter(10, time.Minute),
-		mistakes:   newLimiter(3, 8*time.Hour),
-		warnings:   newLimiter(1, 24*time.Hour),
-		uploads:    oneAtATime{limit: 1},
-		answers:    oneAtATime{limit: 1},
-		leading:    oneAtATime{limit: 1},
-		wake:       make(chan struct{}, 1),
-		leads:      make(chan leadTask, 20),
-		letters:    make(chan func(context.Context), 100),
-		site:       passkeySite(public),
-		running:    map[activity]context.CancelFunc{},
-		progress:   map[activity]engine.Progress{},
+		perIP:       newLimiter(120, 100*time.Millisecond),
+		files:       newLimiter(1000, 20*time.Millisecond),
+		signIn:      newLimiter(10, 20*time.Second),
+		signInUser:  newLimiter(20, time.Minute),
+		register:    newLimiter(5, 10*time.Minute),
+		links:       newLimiter(100, 5*time.Second), // opening a song takes 7
+		musicAI:     newLimiter(20, 10*time.Second),
+		resets:      newLimiter(5, 2*time.Minute),
+		addresses:   newLimiter(3, 20*time.Minute),
+		codes:       newLimiter(10, time.Minute),
+		mistakes:    newLimiter(3, 8*time.Hour),
+		warnings:    newLimiter(1, 24*time.Hour),
+		reports:     newLimiter(5, 5*time.Minute),
+		reportMails: newLimiter(1, time.Hour),
+		uploads:     oneAtATime{limit: 1},
+		answers:     oneAtATime{limit: 1},
+		leading:     oneAtATime{limit: 1},
+		wake:        make(chan struct{}, 1),
+		leads:       make(chan leadTask, 20),
+		letters:     make(chan func(context.Context), 100),
+		site:        passkeySite(public),
+		running:     map[activity]context.CancelFunc{},
+		progress:    map[activity]engine.Progress{},
 	}
 	if s.secrets, err = openSeal(filepath.Join(config.DataDir, "secrets.key")); err != nil {
 		return nil, err
@@ -253,6 +256,7 @@ func (s *Server) routes(assets fs.FS) http.Handler {
 	handle("POST /api/jobs/{id}/coach", s.signedIn(s.postCoach))
 	handle("POST /api/jobs/{id}/update", s.signedIn(s.postUpdate))
 	handle("POST /api/updates", s.signedIn(s.postUpdates))
+	handle("DELETE /api/notices", s.signedIn(s.deleteNotices))
 	handle("GET /api/setlists", s.signedIn(s.getSetlists))
 	handle("POST /api/setlists", s.signedIn(s.postSetlist))
 	handle("PUT /api/setlists/{id}", s.signedIn(s.putSetlist))
@@ -270,6 +274,24 @@ func (s *Server) routes(assets fs.FS) http.Handler {
 		handle("GET /api/shared/{secret}", s.getJob(s.sharedJob, false))
 		handle("GET /api/shared/{secret}/stems/{file}", s.getStem(s.sharedJob))
 		handle("GET /api/shared/{secret}/archive", s.getArchive(s.sharedJob))
+		handle("POST /api/shared/{secret}/report", s.postReport)
+	}
+
+	handle("GET /api/admin", s.admin(s.getAdmin))
+	handle("GET /api/admin/users", s.admin(s.getAdminUsers))
+	handle("POST /api/admin/users/{name}/block", s.setBlocked(true))
+	handle("POST /api/admin/users/{name}/unblock", s.setBlocked(false))
+	handle("POST /api/admin/users/{name}/link", s.admin(s.postAdminLink))
+	handle("POST /api/admin/users/{name}/delete", s.admin(s.postAdminDelete))
+	handle("GET /api/admin/songs/{id}", s.getJob(s.reportedJob, false))
+	handle("GET /api/admin/songs/{id}/stems/{file}", s.getStem(s.reportedJob))
+	handle("POST /api/admin/songs/{id}/dismiss", s.dealWith("nothing", "", s.store.DismissReports))
+	handle("POST /api/admin/songs/{id}/bar", s.dealWith("link ended", store.NoticeBarred, s.store.BarReported))
+	handle("POST /api/admin/songs/{id}/delete", s.dealWith("song deleted", store.NoticeDeleted, s.deleteReported))
+	if s.config.Registration == RegistrationInvite {
+		handle("GET /api/admin/invites", s.admin(s.getInvites))
+		handle("POST /api/admin/invites", s.admin(s.postInvite))
+		handle("DELETE /api/admin/invites/{id}", s.admin(s.deleteInvite))
 	}
 
 	// Refuses requests that another site made a visitor's browser send.

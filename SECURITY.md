@@ -74,6 +74,20 @@ as if it were already taken over.
   one song, by default only to people who are signed in, and ends when the owner
   stops sharing, makes a new link, deletes the song or is blocked. Anyone who may
   open a link can also pass it on.
+- Admins are made only on the server's command line. For everybody else, their pages
+  answer as if they didn't exist. They see names, numbers of songs, disk space and the day
+  of the last visit. They can open a song only while there is a report about it, which
+  takes somebody who had its link; a report stays open when the owner stops sharing.
+  Making a link to a new password and deleting an account need the admin's own password.
+  Admins can't do anything to each other, so a stolen session of one can't lock out the
+  others. What they do is logged, and users are told when their song was removed, its link
+  ended, or a link to a new password was made.
+- **An admin can open any account without a second step**, by making a link to a new
+  password. The user is told, but only afterwards. Users who don't want to rely on that
+  can turn on a second step, which only the command line can remove.
+- Reports hold the reason, what the person wrote and, if they were signed in, their user
+  name, but no address of their computer. They are deleted when an admin decides or the
+  song goes. They are limited per address, per song and in total.
 - Titles, setlists, settings, section names and corrected chords that a browser
   sends to be remembered are checked value by value, and only what was understood is
   stored. A setlist only takes songs of its own user.

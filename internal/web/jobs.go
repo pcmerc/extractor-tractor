@@ -175,6 +175,10 @@ func (s *Server) postShare(w http.ResponseWriter, r *http.Request, user store.Us
 		return
 	}
 	secret, err := s.store.Share(r.Context(), user.ID, job.ID)
+	if errors.Is(err, store.ErrBarred) {
+		httpx.Error(w, http.StatusForbidden, "barred", "Whoever runs this site has ended the link to this song after a report. It can't be shared again.")
+		return
+	}
 	if err != nil {
 		internal(w, r, err)
 		return

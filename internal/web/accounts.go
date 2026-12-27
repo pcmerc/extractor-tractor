@@ -84,6 +84,9 @@ type sessionInfo struct {
 	MusicAI      float64         `json:"music_ai"`    // its price per minute in dollars; zero when off
 	Mail         bool            `json:"mail"`        // whether a link to a new password can come by mail
 	Recoverable  bool            `json:"recoverable"` // whether the user could get back in without the password
+	Notices      []noticeView    `json:"notices,omitempty"`
+	Admin        bool            `json:"admin"`
+	Reported     int             `json:"reported"` // songs that an admin should look at
 	Limits       struct {
 		UploadMB int `json:"upload_mb"`
 		Minutes  int `json:"minutes"`
@@ -112,6 +115,17 @@ func (s *Server) sendSession(w http.ResponseWriter, r *http.Request, user store.
 			return
 		}
 		info.Recoverable = security.Recoverable()
+		if info.Notices, err = s.notices(r.Context(), user); err != nil {
+			internal(w, r, err)
+			return
+		}
+		if info.Admin, err = s.store.IsAdmin(r.Context(), user.ID); err == nil && info.Admin {
+			info.Reported, err = s.store.Reported(r.Context())
+		}
+		if err != nil {
+			internal(w, r, err)
+			return
+		}
 	}
 	info.Limits.UploadMB = int(s.config.MaxUpload >> 20)
 	info.Limits.Minutes = int(s.config.MaxDuration.Minutes())

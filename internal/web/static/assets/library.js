@@ -159,6 +159,17 @@ export function libraryPage(session, uploads, { onSignedOut }) {
     }
     updateAll.disabled = false;
   } }, "Update all");
+  const notices = h("section", { class: "note", hidden: !session.notices?.length, "aria-label": "News" },
+    h("div", { class: "news" }, (session.notices ?? []).map(({ text }) => h("p", {}, text))),
+    h("button", { class: "quiet", onclick: async () => {
+      try {
+        await api("DELETE", "/api/notices");
+        session.notices = [];
+        notices.hidden = true;
+      } catch (error) {
+        notify(error.message, true);
+      }
+    } }, "OK"));
   const noWayBack = h("section", { class: "note", hidden: session.recoverable || recall("no-way-back") === "fine", "aria-label": "If you forget your password" },
     h("p", {}, "If you forget your password, there is no way back into your account yet. Recovery codes take a minute."),
     h("div", { class: "row" }, h("a", { class: "button", href: "#/account" }, "Set them up"),
@@ -206,7 +217,7 @@ export function libraryPage(session, uploads, { onSignedOut }) {
     elements: [
       h("section", { class: "add" }, h("h1", {}, "Your songs"), picker, drop, h("div", { class: "options" }, choice, note)),
       h("div", { class: "find" }, sets, tools),
-      noWayBack, outdated, list,
+      notices, noWayBack, outdated, list,
       h("p", { class: "fine" }, `Songs are private to you unless you share them, and are deleted after ${limits.keep_days} days${limits.kept ? " unless you keep them" : ""}. You can split ${limits.daily} a day and have ${limits.stored} here${limits.kept ? `, and keep ${Math.min(limits.kept, limits.stored)} of them` : ""}.`),
     ],
     // The uploads changed; `arrived` when there is a new song.

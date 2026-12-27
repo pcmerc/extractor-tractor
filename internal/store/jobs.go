@@ -292,11 +292,17 @@ func (s *Store) SaveHarmony(ctx context.Context, userID int64, id string, versio
 }
 
 // Share creates the link secret for one of the user's own finished songs. An
-// earlier link stops working.
+// earlier link stops working. ErrBarred means that an admin doesn't allow it.
 func (s *Store) Share(ctx context.Context, userID int64, id string) (string, error) {
+	var barred bool
+	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM barred WHERE job_id = ?)`, id).Scan(&barred); err != nil {
+		return "", err
+	} else if barred {
+		return "", ErrBarred
+	}
 	secret := auth.NewSecret()
 	return secret, changed(s.db.ExecContext(ctx, `INSERT INTO shares (job_id, hash, created_at)
-		SELECT id, ?, ? FROM jobs WHERE id = ? AND user_id = ? AND state = 'done'
+		SELECT id, ?, ? FROM jobs WHERE id = ? AND user_id = ? AND state = 'done' AND id NOT IN (SELECT job_id FROM barred)
 		ON CONFLICT (job_id) DO UPDATE SET hash = excluded.hash, created_at = excluded.created_at`,
 		auth.HashSecret(secret), s.now().Unix(), id, userID))
 }
@@ -390,7 +396,8 @@ func (s *Store) Expire(ctx context.Context) ([]string, error) {
 	_, err2 := s.db.ExecContext(ctx, `DELETE FROM invites WHERE expires_at < ?`, now.Add(-30*24*time.Hour).Unix())
 	_, err3 := s.db.ExecContext(ctx, `DELETE FROM usage WHERE day < ?`, s.day()-7)
 	_, err4 := s.db.ExecContext(ctx, `DELETE FROM tokens WHERE expires_at < ?`, now.Unix())
-	return expired, errors.Join(err, err1, err2, err3, err4)
+	_, err5 := s.db.ExecContext(ctx, `DELETE FROM notices WHERE created_at < ?`, now.Add(-noticeTime).Unix())
+	return expired, errors.Join(err, err1, err2, err3, err4, err5)
 }
 
 // JobIDs lists every job, to find files that no longer belong to one.

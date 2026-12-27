@@ -80,27 +80,41 @@ func (s *Server) footer() string {
 	return "\n\n-- \nExtractor Tractor at " + s.origin() + "\n"
 }
 
-// tell sends news about an account to its confirmed address, if it has one.
+// tell sends news about an account to its confirmed address, if it has one: something
+// that the user probably did.
 func (s *Server) tell(ctx context.Context, user store.User, news string) {
+	s.tellAt(s.addressOf(ctx, user), user, news)
+}
+
+func (s *Server) tellAt(address string, user store.User, news string) {
+	s.announceAt(address, user, "News about your account", news+"\n\nIf this was you, there is nothing to do. If not, set a new password at "+
+		s.origin()+"/#/reset and then check what is set up under your user name.")
+}
+
+// announce does the same for something that an admin or somebody else did.
+func (s *Server) announce(ctx context.Context, user store.User, subject, text string) {
+	s.announceAt(s.addressOf(ctx, user), user, subject, text)
+}
+
+func (s *Server) announceAt(address string, user store.User, subject, text string) {
+	if address != "" {
+		s.post(func(ctx context.Context) {
+			s.send(ctx, address, subject, "Hello "+user.Username+",\n\n"+text+s.footer())
+		})
+	}
+}
+
+// addressOf returns the confirmed address of a user, or nothing if there is none or
+// no way to send anything there.
+func (s *Server) addressOf(ctx context.Context, user store.User) string {
 	if s.config.Mail == nil {
-		return
+		return ""
 	}
 	security, err := s.store.Security(ctx, user.ID)
 	if err != nil {
 		slog.Error("find the address for a message", "error", err)
-		return
 	}
-	s.tellAt(security.Email, user, news)
-}
-
-func (s *Server) tellAt(address string, user store.User, news string) {
-	if address == "" {
-		return
-	}
-	s.post(func(ctx context.Context) {
-		s.send(ctx, address, "News about your account", "Hello "+user.Username+",\n\n"+news+"\n\nIf this was you, there is nothing to do. If not, set a new password at "+
-			s.origin()+"/#/reset and then check what is set up under your user name."+s.footer())
-	})
+	return security.Email
 }
 
 // --- A new password ------------------------------------------------------------

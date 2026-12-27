@@ -1,5 +1,6 @@
 // Accounts and moving between pages.
 import { accountPage } from "./account.js";
+import { adminPage, reportedPage } from "./admin.js";
 import { $, api, h } from "./dom.js";
 import { libraryPage, setlistPage } from "./library.js";
 import { loadSetlists, setlistBar } from "./setlists.js";
@@ -27,7 +28,7 @@ function drawBar() {
   $("bar").replaceChildren(
     h("a", { class: "brand", href: "#/" }, h("img", { src: "/assets/icon.svg", alt: "", width: 28, height: 28 }), "Extractor Tractor"),
     session.user
-      ? h("nav", {}, h("a", { href: "#/account" }, session.user), h("button", { class: "quiet", onclick: signOut }, "Sign out"))
+      ? h("nav", {}, session.admin && h("a", { class: "fixed", href: "#/admin" }, session.reported ? `Admin (${session.reported})` : "Admin"), h("a", { href: "#/account" }, session.user), h("button", { class: "quiet", onclick: signOut }, "Sign out"))
       : h("span"),
   );
 }
@@ -95,6 +96,7 @@ async function route() {
   if (!session.user && !(shared && session.sharing === "anyone")) return show("", welcomePage(session, shared, signedIn));
   if (name === "account") return openPage(accountPage(session, { onDeleted: accountDeleted }), "Your account can't be shown");
   if (shared) return openPage(songPage(`/api/shared/${encodeURIComponent(id)}`, session, { own: false }), "That song isn't here");
+  if (name === "admin" && session.admin) return id === "song" ? openPage(reportedPage(setId, session), "That song isn't here") : openPage(adminPage(session, { changed: drawBar }), "This page can't be shown");
   if (name === "song" && id) return openPage(songInSetlist(id, setId), "That song isn't here");
   if (name === "set" && id) return openPage(setlistPage(id, session), "That setlist isn't here");
   uploads ??= new Uploads(session.limits, (arrived) => page?.onUploads?.(arrived));

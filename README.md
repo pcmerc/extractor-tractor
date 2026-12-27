@@ -348,8 +348,8 @@ them yourself with `docker compose build`.
 limits, such as upload size and songs per day, are options of `serve`; see
 `extractor-tractor serve -h`.
 
-**Accounts:** `extractor-tractor user` lists, blocks and deletes accounts and
-helps people who can't sign in. **Updates:** `docker compose pull`, then
+**Accounts:** the admin page, or `extractor-tractor user` on the server, which lists,
+blocks and deletes accounts and helps people who can't sign in. **Updates:** `docker compose pull`, then
 `docker compose up -d`. **Backups:** the volume `extractor-tractor_data` holds
 accounts and songs. Keep the file `secrets.key` in it private: without it, nobody can sign
 in with an authenticator app. **Disk space:** a song takes roughly 30 to 60 MB per minute. Kept
@@ -376,9 +376,10 @@ Users look after their account under their name at the top of the page.
   link doesn't skip it. Passkeys belong to the address of your site: after moving to
   another domain, users need their app or a recovery code and make new ones.
 
-Somebody who has lost everything needs you. `extractor-tractor user password NAME` sets
-a new password, and `extractor-tractor user one-step NAME` turns their second step
-off. Make sure that it is really them who asks.
+Somebody who has lost everything needs you. An admin can make a link to a new password
+on the website, `extractor-tractor user password NAME` sets one, and
+`extractor-tractor user one-step NAME` turns their second step off. Make sure that it is
+really them who asks.
 
 ### Sharing songs
 
@@ -393,13 +394,37 @@ By default only people with an account can open links. `SHARING=anyone` in
 feature. Links that exist when you turn it off stop working, until you turn it
 on again.
 
+### Looking after the site
+
+Make yourself an admin, on the server:
+
+```bash
+docker compose exec web extractor-tractor user admin NAME
+```
+
+Then *Admin* appears at the top of the page. There you
+
+- deal with reported songs,
+- see the accounts, with their number of songs, the space they take and the day of their
+  last visit; block or delete them, or make a link to a new password,
+- make invites.
+
+Everybody who can open a shared song can report it, with a reason. You can then listen to
+it and leave it alone, end the link for good, delete the song or block its owner. Owners
+are told what happened, but not who reported it. With a mail server, admins hear about new
+reports.
+
+Admins can't see which songs people have or listen to them. The only exception is a shared
+song that somebody reported, until the report is dealt with. Admins can't change each
+other's accounts either: that takes the command line, like `user not-admin NAME`.
+
 ### Your responsibility
 
 If strangers can use your site, you are responsible for what they upload. Songs
 are private to each user unless they share them, and deleted after a week unless
 their user keeps them, which limits the problem but doesn't remove it. `MAX_KEPT=0`
-in `.env` turns keeping off. Consider terms of use and a contact
-address for complaints.
+in `.env` turns keeping off. Look at the reports, and consider terms of use and a contact
+address for complaints from people who don't have an account.
 
 ## Practice coach
 
