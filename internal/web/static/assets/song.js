@@ -5,13 +5,14 @@ import { chordStrip } from "./chords.js";
 import { coachPanel } from "./coach.js";
 import { api, askDialog, h, notify, saveFile } from "./dom.js";
 import { canKeep, keepLabel, lifetime, toggleKeep } from "./keep.js";
-import { beatGrid, clamp, clock, peaks, tapTempo, wav } from "./math.js";
+import { beatGrid, clamp, clock, OUT_OF_TUNE, peaks, tapTempo, tuningText, wav } from "./math.js";
 import { Memory, rememberInstrument, usualInstrument } from "./memory.js";
 import { capos, easiestCapo, isInstrument, keyName, nameSections, up, written } from "./music.js";
 import { editSong } from "./setlists.js";
 import { shareDialog } from "./share.js";
 import { isOff, leadDialog, offered, splitNote, splitOf, splits, stageText } from "./split.js";
 import { takePanel } from "./take-panel.js";
+import { updatePanel } from "./update.js";
 
 const FAINT = -35; // quieter than this against the mix: probably not in the song
 const BINS = 700;
@@ -23,8 +24,9 @@ const percent = (rate) => `${Math.round(rate * 100)}%`;
 const number = (value, low, high, fallback) => (Number.isFinite(value) ? clamp(value, low, high) : fallback);
 
 // `base` is the API address of the song: the user's own, or behind a link.
-// It may have been opened from a `setlist`, whose `bar` leads to the next song.
-export async function songPage(base, session, { own, setlist, bar }) {
+// It may have been opened from a `setlist`, whose `bar` leads to the next song. `reopen`
+// opens the page again, with what is new about the song.
+export async function songPage(base, session, { own, setlist, bar, reopen }) {
   const job = await api("GET", base);
   if (job.state !== "done") throw new Error("It's still being separated. Try again when it's done.");
   const memory = new Memory(job, base, own);
@@ -43,6 +45,10 @@ export async function songPage(base, session, { own, setlist, bar }) {
     }),
     rate: number(saved.rate, 0.5, 1.5, 1),
     semitones: Math.round(number(saved.semitones, -12, 12, 0)),
+    cents: Math.round(number(saved.cents, -50, 50, 0)), // to correct the tuning
+    get shift() {
+      return this.semitones + this.cents / 100;
+    },
     loop: saved.loop?.start >= 0 && saved.loop?.end > saved.loop.start && saved.loop.end <= job.seconds ? saved.loop : null,
     loopOn: saved.loopOn === true && saved.loop != null,
     beats: number(saved.beats, 0, 8, 0),
@@ -74,10 +80,10 @@ export async function songPage(base, session, { own, setlist, bar }) {
   let ready = false; // opening a song changes nothing worth saving
   function save() {
     if (!ready) return;
-    const { rate, semitones, loop, loopOn, beats, bpm, tapped, metronome, click, trainer: { from, to, step, every }, instrument } = state;
+    const { rate, semitones, cents, loop, loopOn, beats, bpm, tapped, metronome, click, trainer: { from, to, step, every }, instrument } = state;
     memory.savePlayer({
       tracks: stems.filter(exists).map(({ name, mute, solo, volume }) => ({ name, mute, solo, volume })),
-      split: state.split, rate, semitones, loop, loopOn, beats, bpm, tapped, metronome, click, trainer: { from, to, step, every }, instrument,
+      split: state.split, rate, semitones, cents, loop, loopOn, beats, bpm, tapped, metronome, click, trainer: { from, to, step, every }, instrument,
     });
   }
 
@@ -136,7 +142,9 @@ export async function songPage(base, session, { own, setlist, bar }) {
   function setPitch(change) {
     Object.assign(state, change);
     state.semitones = clamp(state.semitones, -12, 12);
+    state.cents = Math.round(clamp(state.cents || 0, -50, 50));
     drawSpeed();
+    drawTuning();
     drawKey();
     drawChords();
     save();
@@ -147,6 +155,19 @@ export async function songPage(base, session, { own, setlist, bar }) {
     if (job.key) keyValue.textContent = keyName(up(job.key, state.semitones)) + (steps ? ` (${steps})` : "");
     else keyValue.textContent = steps || "Original";
     chordsTitle.textContent = job.corrected ? "Chords, estimated and then corrected by hand" : "Chords, estimated from the recording. Check them by ear.";
+  }
+
+  // --- Tuning
+
+  const off = Math.abs(job.tuning ?? 0) >= OUT_OF_TUNE;
+  const cents = h("input", { type: "number", min: -50, max: 50, step: 1, "aria-label": "Tune the song higher or lower, in cents",
+    onchange: () => setPitch({ cents: Number(cents.value) }) });
+  const match = h("button", { hidden: !off, title: "Bring the recording to concert pitch, A = 440 Hz", onclick: () => setPitch({ cents: state.cents === -job.tuning ? 0 : -job.tuning }) }, "Correct it");
+  const tuningNote = h("span", { class: "loop-text", role: "status" });
+  function drawTuning() {
+    cents.value = String(state.cents);
+    match.setAttribute("aria-pressed", String(off && state.cents === -job.tuning));
+    tuningNote.textContent = tuningText(job.tuning, state.cents);
   }
 
   // --- Chords for an instrument
@@ -698,11 +719,20 @@ export async function songPage(base, session, { own, setlist, bar }) {
     title.textContent = job.title;
   } }, "Edit");
 
+  // Playing goes on until the user wants to see the updated song.
+  const update = own && updatePanel(job, base, { signal: cancel.signal, finished: async (now) => {
+    if (!now && (player.playing || takes.busy || editor?.open || document.querySelector("dialog[open]"))) return false;
+    await memory.flush();
+    if (!cancel.signal.aborted) reopen();
+    return true;
+  } });
+
   const chordsControl = chords && h("div", { class: "control" }, h("div", { class: "row between" }, chordsTitle, correct), chords.element, editor?.element);
   const settings = h("div", { class: "settings" },
     control("Speed", speed, speedValue),
     control("Key", h("button", { "aria-label": "Key down", onclick: () => setPitch({ semitones: state.semitones - 1 }) }, "−"), keyValue,
       h("button", { "aria-label": "Key up", onclick: () => setPitch({ semitones: state.semitones + 1 }) }, "+")),
+    control("Tuning", cents, "cents", match, tuningNote),
     hasGuitar && (own || offered(job.parts ?? []).length > 1) && control("Guitar", splitSelect, leadButton, splitText),
     chords && control("Show the chords for", instrument),
     control("Count-in", count),
@@ -714,7 +744,7 @@ export async function songPage(base, session, { own, setlist, bar }) {
     suggestedControl,
     control("Speed trainer", trainerButton, "from", trainerFields.from, "% to", trainerFields.to, "%, adding", trainerFields.step, "% every", trainerFields.every, "times", trainerText));
   const saving = h("div", {}, exportButton, h("label", { class: "check" }, exportLoop, h("span", {}, "Only the loop")),
-    h("small", {}, "A WAV with your volumes, speed, key, count-in and metronome, and the take that you chose"));
+    h("small", {}, "A WAV with your volumes, speed, key, tuning, count-in and metronome, and the take that you chose"));
   const locked = [seek, chordsControl, settings, surface, saving].filter(Boolean);
 
   const elements = [
@@ -722,6 +752,7 @@ export async function songPage(base, session, { own, setlist, bar }) {
     h("div", { class: "title-row" }, title,
       own ? h("div", { class: "row" }, keepText, canKeep(job, session.limits) && keepButton, session.sharing !== "off" && shareButton, editButton)
         : h("span", { class: "shared-note" }, "Shared with you")),
+    update,
     h("section", { class: "deck", "aria-label": "Player" },
       h("div", { class: "transport" }, playButton, h("div", { class: "where" }, time, seek)),
       chordsControl, settings, takes.element),
@@ -731,7 +762,7 @@ export async function songPage(base, session, { own, setlist, bar }) {
       h("div", {}, h("a", { class: "button", href: `${base}/archive`, download: "" }, "Download all tracks"),
         h("details", {}, h("summary", {}, "Single tracks"), files))),
     own && session.coach && coachPanel(`${base}/coach`, session.coach, Boolean(chords), () => ({
-      speed: state.rate, semitones: state.semitones, position: player.position,
+      speed: state.rate, semitones: state.semitones, cents: state.cents, position: player.position,
       loop_start: state.loopOn ? state.loop.start : 0, loop_end: state.loopOn ? state.loop.end : 0,
       muted: stems.filter((track) => track.mute && !track.off).map((track) => track.name), instrument: state.instrument,
     })),

@@ -87,7 +87,7 @@ func separateOne(ctx context.Context, separator engine.Backend, file, out string
 	base := filepath.Base(file)
 	folder := filepath.Join(out, strings.TrimSuffix(base, filepath.Ext(base))+" - stems")
 	ext := "." + req.Formats[0].Ext
-	parts := []string{filepath.Join(partsFolder, engine.GuitarMiddle+ext), filepath.Join(partsFolder, engine.GuitarSides+ext)}
+	parts := partFiles(ext)
 	if !force {
 		names := []string{}
 		for _, stem := range req.Model.Stems {
@@ -129,32 +129,9 @@ func separateOne(ctx context.Context, separator engine.Backend, file, out string
 	for _, name := range parts {
 		os.Remove(filepath.Join(folder, name)) // with -force, and perhaps from another version of the song
 	}
-	if len(result.Parts) > 0 {
-		if err := os.Mkdir(filepath.Join(folder, partsFolder), 0o755); err != nil && !errors.Is(err, os.ErrExist) {
-			return err
-		}
-		for _, name := range parts {
-			if err := os.Rename(filepath.Join(partial, filepath.Base(name)), filepath.Join(folder, name)); err != nil {
-				return err
-			}
-		}
-	}
-	chords := ""
-	if result.Key != nil && len(result.Chords) > 0 {
-		chords = "; chords are in " + chordSheet
-		sheet := filepath.Join(folder, chordSheet)
-		if _, err := os.Lstat(sheet); err == nil && !force {
-			// The user may have corrected it since the tracks were made in another format.
-			chords = "; kept the " + chordSheet + " that was there"
-		} else {
-			path := filepath.Join(partial, chordSheet)
-			if err := os.WriteFile(path, []byte(music.Sheet(*result.Key, result.Chords, result.Sections, instrument)), 0o644); err != nil {
-				return err
-			}
-			if err := os.Rename(path, sheet); err != nil {
-				return err
-			}
-		}
+	chords, err := placeFindings(folder, partial, result, parts, force, instrument)
+	if err != nil {
+		return err
 	}
 	fmt.Println(folder)
 	for _, stem := range req.Model.Stems {
@@ -165,6 +142,45 @@ func separateOne(ctx context.Context, separator engine.Backend, file, out string
 		}
 		fmt.Printf("  %s.%s%s\n", stem, req.Formats[0].Ext, note)
 	}
+	printFindings(result, parts, chords)
+	return nil
+}
+
+// partFiles lists the files for the parts of the guitar track, inside the folder of
+// the song.
+func partFiles(ext string) []string {
+	return []string{filepath.Join(partsFolder, engine.GuitarMiddle+ext), filepath.Join(partsFolder, engine.GuitarSides+ext)}
+}
+
+// placeFindings moves the parts of the guitar track from partial into the folder of
+// the song, and writes the chords there. It returns what to say about the chords.
+func placeFindings(folder, partial string, result engine.Result, parts []string, force bool, instrument music.Instrument) (string, error) {
+	if len(result.Parts) > 0 {
+		if err := os.Mkdir(filepath.Join(folder, partsFolder), 0o755); err != nil && !errors.Is(err, os.ErrExist) {
+			return "", err
+		}
+		for _, name := range parts {
+			if err := os.Rename(filepath.Join(partial, filepath.Base(name)), filepath.Join(folder, name)); err != nil {
+				return "", err
+			}
+		}
+	}
+	if result.Key == nil || len(result.Chords) == 0 {
+		return "", nil
+	}
+	sheet := filepath.Join(folder, chordSheet)
+	if _, err := os.Lstat(sheet); err == nil && !force {
+		// The user may have corrected it since it was made.
+		return "; kept the " + chordSheet + " that was there", nil
+	}
+	path := filepath.Join(partial, chordSheet)
+	if err := os.WriteFile(path, []byte(music.Sheet(*result.Key, result.Chords, result.Sections, instrument)), 0o644); err != nil {
+		return "", err
+	}
+	return "; chords are in " + chordSheet, os.Rename(path, sheet)
+}
+
+func printFindings(result engine.Result, parts []string, chords string) {
 	if len(result.Parts) > 0 {
 		for _, name := range parts {
 			fmt.Printf("  %s\n", name)
@@ -175,10 +191,16 @@ func separateOne(ctx context.Context, separator engine.Backend, file, out string
 	if result.BPM > 0 {
 		fmt.Printf("  about %.0f BPM\n", result.BPM)
 	}
+	if tuning := result.Tuning; tuning != nil && max(*tuning, -*tuning) >= engine.OutOfTune {
+		direction := "flat"
+		if *tuning > 0 {
+			direction = "sharp"
+		}
+		fmt.Printf("  %d cents %s; \"mix -key %+.2f\" corrects that\n", max(*tuning, -*tuning), direction, -float64(*tuning)/100)
+	}
 	if chords != "" {
 		fmt.Printf("  probably in %s%s\n", result.Key, chords)
 	}
-	return nil
 }
 
 // statusLine shows progress on one line of a terminal, and nothing elsewhere.
@@ -194,7 +216,7 @@ func newStatusLine(name string) *statusLine {
 
 var stageNames = map[string]string{
 	engine.StageSending: "sending", engine.StageDecoding: "reading", engine.StageLoading: "loading the model",
-	engine.StageSeparating: "separating", engine.StageEncoding: "writing tracks", engine.StageReceiving: "receiving tracks",
+	engine.StageSeparating: "separating", engine.StageAnalysing: "listening", engine.StageEncoding: "writing tracks", engine.StageReceiving: "receiving tracks",
 }
 
 func (s *statusLine) progress(p engine.Progress) {
@@ -202,7 +224,7 @@ func (s *statusLine) progress(p engine.Progress) {
 		return
 	}
 	text := fmt.Sprintf("%s: %s", s.name, stageNames[p.Stage])
-	if p.Stage != engine.StageDecoding && p.Stage != engine.StageLoading {
+	if p.Stage != engine.StageDecoding && p.Stage != engine.StageLoading && p.Stage != engine.StageAnalysing {
 		text += fmt.Sprintf(" %3.0f%%", p.Fraction*100)
 	}
 	if text != s.last {

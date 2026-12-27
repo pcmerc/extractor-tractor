@@ -21,7 +21,7 @@ func TestValidate(t *testing.T) {
 		return r
 	}
 	for name, change := range map[string]func(*Result){
-		"complete":           func(*Result) {},
+		"complete":           func(r *Result) { r.Tuning = new(-50) },
 		"from an old engine": func(r *Result) { r.Beats, r.Key, r.Chords, r.Sections = nil, nil, nil, nil },
 	} {
 		if err := result(change).validate(model); err != nil {
@@ -45,6 +45,7 @@ func TestValidate(t *testing.T) {
 			}
 		},
 		"sections at once": func(r *Result) { r.Sections[1].Start = 0 },
+		"tuning":           func(r *Result) { r.Tuning = new(51) },
 		"chords at once":   func(r *Result) { r.Chords[1].Start = 0 },
 		"chord too late":   func(r *Result) { r.Chords[1].Start = 1e9 },
 	} {

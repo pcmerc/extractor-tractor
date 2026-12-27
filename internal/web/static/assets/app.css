@@ -64,6 +64,9 @@ header nav a { overflow: hidden; text-overflow: ellipsis; }
 main { max-width: 78rem; margin: 0 auto; padding: 1.5rem clamp(1rem, 4vw, 2.5rem) 5rem; display: grid; gap: 1.5rem; }
 main > * { min-width: 0; }
 
+.note { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem 1.5rem; padding: .8rem 1rem; background: var(--surface); border: 1px solid var(--line); border-left: 5px solid var(--accent); border-radius: var(--round); }
+.note p { flex: 1 1 20rem; }
+
 /* Buttons and fields */
 button, .button, select, input[type=number], input[type=text], input[type=search], input[type=password], input:not([type]), textarea {
   font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--line); border-radius: var(--round); padding: .5rem .8rem; min-height: 2.6rem;

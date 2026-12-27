@@ -7,12 +7,13 @@ import { keyName } from "./music.js";
 import { chooseSongs, deleteSetlist, editSong, loadSetlists, newSetlist, saveSetlist } from "./setlists.js";
 import { arrange, moved, orders } from "./songs.js";
 import { tidyTakes } from "./takes.js";
+import { canUpdate, updateText, waiting } from "./update.js";
 
 const SEARCH = 5; // with more songs than this there is something to search
 
 const stages = {
   sending: "Sending to the engine", decoding: "Reading the file", loading: "Warming up the engine",
-  separating: "Separating", encoding: "Packing the tracks", receiving: "Fetching the tracks",
+  separating: "Separating", analysing: "Listening for chords and sections", encoding: "Packing the tracks", receiving: "Fetching the tracks",
 };
 
 function status(job) {
@@ -24,6 +25,7 @@ function status(job) {
     case "failed":
       return job.error;
     default:
+      if (waiting(job)) return updateText(job.update);
       return `${clock(job.seconds)}${job.bpm ? ` · ${Math.round(job.bpm)} BPM` : ""}${job.key ? ` · ${keyName(job.key)}` : ""} · ${lifetime(job)}${job.shared ? " · shared" : ""}`;
   }
 }
@@ -146,11 +148,27 @@ export function libraryPage(session, uploads, { onSignedOut }) {
     ...Object.entries(orders).map(([value, label]) => h("option", { value, selected: value === recall("order") }, label)));
   const tools = h("div", { class: "row", hidden: true }, search, order);
   const nothing = h("li", { class: "empty" });
+  const outdatedText = h("p", {});
+  const updateAll = h("button", { onclick: async () => {
+    updateAll.disabled = true;
+    try {
+      await api("POST", "/api/updates");
+      await refresh();
+    } catch (error) {
+      notify(error.message, true);
+    }
+    updateAll.disabled = false;
+  } }, "Update all");
+  const outdated = h("section", { class: "note", hidden: true, "aria-label": "Update older songs" }, outdatedText, updateAll);
 
   function draw() {
     if (!jobs || gone) return;
     for (const item of uploadRows.keys()) if (!uploads.items.includes(item)) uploadRows.delete(item);
     tools.hidden = jobs.length <= SEARCH;
+    const old = jobs.filter(canUpdate).length;
+    outdated.hidden = !old;
+    outdatedText.textContent = `${old === 1 ? "One song is" : `${old} songs are`} from an older version. An update adds what is new, such as the tuning. Your sections, corrections and settings stay.`;
+    updateAll.textContent = old === 1 ? "Update it" : "Update all";
     const found = tools.hidden ? jobs : arrange(jobs, query, order.value);
     nothing.textContent = jobs.length ? `No song matches “${query.trim()}”.` : "No songs yet. Your separated tracks will show up here.";
     const next = [...uploads.items.map(uploadRow), ...found.map(row)];
@@ -167,7 +185,7 @@ export function libraryPage(session, uploads, { onSignedOut }) {
       if (setlists) sets.replaceChildren(names(setlists, ""));
       jobs = latest;
       draw();
-      if (jobs.some((job) => job.state === "running" || job.state === "queued")) delay = 1500;
+      if (jobs.some((job) => job.state === "running" || job.state === "queued" || waiting(job))) delay = 1500;
       else {
         delay = 0; // nothing will change by itself
         tidyTakes(jobs.map((job) => job.id)).catch(console.warn);
@@ -184,7 +202,7 @@ export function libraryPage(session, uploads, { onSignedOut }) {
     elements: [
       h("section", { class: "add" }, h("h1", {}, "Your songs"), picker, drop, h("div", { class: "options" }, choice, note)),
       h("div", { class: "find" }, sets, tools),
-      list,
+      outdated, list,
       h("p", { class: "fine" }, `Songs are private to you unless you share them, and are deleted after ${limits.keep_days} days${limits.kept ? " unless you keep them" : ""}. You can split ${limits.daily} a day and have ${limits.stored} here${limits.kept ? `, and keep ${Math.min(limits.kept, limits.stored)} of them` : ""}.`),
     ],
     // The uploads changed; `arrived` when there is a new song.

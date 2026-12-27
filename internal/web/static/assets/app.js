@@ -174,10 +174,10 @@ async function openPage(loading, problem) {
 
 async function songInSetlist(id, setId) {
   const base = `/api/jobs/${encodeURIComponent(id)}`;
-  if (!setId) return songPage(base, session, { own: true });
+  if (!setId) return songPage(base, session, { own: true, reopen: route });
   const [setlists, jobs] = await Promise.all([loadSetlists(), api("GET", "/api/jobs")]);
   const setlist = setlists.find((one) => one.id === setId);
-  return songPage(base, session, { own: true, setlist, bar: setlist && setlistBar(setlist, jobs, id) });
+  return songPage(base, session, { own: true, reopen: route, setlist, bar: setlist && setlistBar(setlist, jobs, id) });
 }
 
 async function route() {

@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"mime"
@@ -57,7 +58,13 @@ type jobView struct {
 	// sounds, and how far splitting it at Music.AI is.
 	Parts   []engine.Stem `json:"parts,omitempty"`
 	Unsplit string        `json:"unsplit,omitempty"`
+	Tuning  *int          `json:"tuning,omitempty"`
 	Lead    *leadView     `json:"lead,omitempty"`
+
+	// Whether a newer version could find out more, and how far that is. Only for the
+	// owner, like the state of Lead.
+	Outdated bool        `json:"outdated,omitempty"`
+	Update   *updateView `json:"update,omitempty"`
 
 	// Only when one song is asked for, because they are long.
 	Beats  []float64     `json:"beats,omitempty"`
@@ -77,7 +84,8 @@ func (s *Server) view(r *http.Request, job store.Job) (jobView, error) {
 		ID: job.ID, Title: job.Title, Model: job.Model, State: job.State, Created: job.CreatedAt, Kept: job.Kept,
 		Seconds: job.Result.Seconds, BPM: job.Result.BPM, FirstBeat: job.Result.FirstBeat, Stems: job.Result.Stems,
 		Shared: job.Shared && s.config.Sharing != SharingOff, Key: job.Key,
-		Parts: parts(job), Unsplit: job.Result.Unsplit, Lead: s.leadView(job),
+		Parts: parts(job), Unsplit: job.Result.Unsplit, Tuning: job.Result.Tuning, Lead: s.leadView(job),
+		Outdated: outdated(job), Update: s.updateView(job),
 	}
 	if !job.Kept {
 		view.Expires = job.ExpiresAt
@@ -86,9 +94,7 @@ func (s *Server) view(r *http.Request, job store.Job) (jobView, error) {
 	case store.Failed:
 		view.Error = engine.Message(job.Error)
 	case store.Running:
-		s.mu.Lock()
-		progress := s.progress[job.ID]
-		s.mu.Unlock()
+		progress := s.progressOf(job.ID, separating)
 		view.Stage, view.Fraction = progress.Stage, progress.Fraction
 	case store.Queued:
 		ahead, err := s.store.Ahead(r.Context(), job)
@@ -203,7 +209,7 @@ func (s *Server) getJob(source jobSource, own bool) http.HandlerFunc {
 		// Behind a link, nobody learns how the owner practises, or whether their
 		// account at another service works.
 		if !own {
-			view.Lead = nil
+			view.Lead, view.Outdated, view.Update = nil, false, nil
 		}
 		if own && job.State == store.Done {
 			if view.Practice, err = s.practice(r, job); err != nil {
@@ -316,9 +322,7 @@ func (s *Server) postJob(w http.ResponseWriter, r *http.Request, user store.User
 		s.quotaOr(w, r, err)
 		return
 	}
-	if free, err := freeDisk(s.dir); err != nil || free < s.config.MinFreeDisk {
-		slog.Error("too little free disk space for uploads", "free", free, "error", err)
-		httpx.Error(w, http.StatusServiceUnavailable, "full", "The server is out of space. Try again later.")
+	if !s.enoughDisk(w) {
 		return
 	}
 
@@ -419,7 +423,11 @@ func (s *Server) getStem(source jobSource) http.HandlerFunc {
 			header.Set("Content-Type", format.ContentType)
 			// The browser may keep a copy but must ask, and so be signed in, each time.
 			header.Set("Cache-Control", "private, no-cache")
-			header.Set("ETag", `"`+job.ID+"-"+stem+"-"+format.Ext+`"`)
+			tag := job.ID + "-" + stem + "-" + format.Ext
+			if !model.HasStem(stem) {
+				tag += fmt.Sprintf("-%d", job.Result.Analysis) // updating the song may replace it
+			}
+			header.Set("ETag", `"`+tag+`"`)
 			if r.URL.Query().Has("download") {
 				attachment(w, fileName(job.Title)+" - "+stem+"."+format.Ext)
 			}
@@ -501,7 +509,7 @@ func (s *Server) postCoach(w http.ResponseWriter, r *http.Request, user store.Us
 		badRequest(w, "That request could not be read.")
 		return
 	}
-	song := coach.Song{Title: job.Title, Seconds: job.Result.Seconds, BPM: job.Result.BPM, Key: job.Key, Chords: job.Chords, Corrected: job.Corrected, Sections: job.Result.Sections}
+	song := coach.Song{Title: job.Title, Seconds: job.Result.Seconds, BPM: job.Result.BPM, Key: job.Key, Chords: job.Chords, Corrected: job.Corrected, Sections: job.Result.Sections, Tuning: job.Result.Tuning}
 	for _, stem := range slices.Concat(job.Result.Stems, parts(job)) {
 		song.Stems = append(song.Stems, coach.Stem{Name: stem.Name, LevelDB: stem.LevelDB})
 	}

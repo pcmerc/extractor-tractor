@@ -1,11 +1,12 @@
-"""Split one song into stems with Demucs.
+"""Split one song into stems with Demucs, or look again at the stems of one.
 
 This is started by the Go program, once per song. It is not meant to be run by
 hand. With the arguments "devices DEVICE" it only reports, as one JSON object,
 where it would run. Otherwise the contract is deliberately narrow:
 
-  stdin   one line of JSON describing the job (see `Job`). The pipe then stays
-          open: when it closes, the parent is gone and this process exits.
+  stdin   one line of JSON describing the job (see `Job` and `Update`). The pipe
+          then stays open: when it closes, the parent is gone and this process
+          exits.
   stdout  one JSON object per line: progress, then a single result or error.
   stderr  free-form diagnostics, for logs only.
 
@@ -91,6 +92,23 @@ class Job:
         if not all(SOURCE_NAME.match(name) for name in job.sources):
             raise JobError("bad_job", "bad source name")
         return job
+
+
+@dataclass(frozen=True)
+class Update:
+    """A song that was separated before, whose stems can tell more by now."""
+
+    tracks: dict[str, Path]
+    out: Path
+
+    @classmethod
+    def parse(cls, line: str) -> Update | None:
+        raw = json.loads(line)
+        if "tracks" not in raw:
+            return None
+        if not raw["tracks"] or not all(SOURCE_NAME.match(name) for name in raw["tracks"]):
+            raise JobError("bad_job", "bad source name")
+        return cls({name: Path(path) for name, path in raw["tracks"].items()}, Path(raw["out"]))
 
 
 def emit(kind: str, **fields: Any) -> None:
@@ -297,68 +315,113 @@ def separate(job: Job) -> None:
         raise JobError("separation_failed", "model produced invalid samples")
 
     mix_rms = float(mix.square().mean().sqrt()) + 1e-12
-    parts, unsplit = guitar_parts(model.sources, stems, mix_rms)
+    parts, unsplit = guitar_parts({name: stem.numpy() for name, stem in zip(model.sources, stems)}, mix_rms)
     peak = max(float(stems.abs().max()), *(float(np.abs(part).max()) for part in parts.values()), 0.0)
     gain = min(1.0, CEILING / peak) if peak > 0 else 1.0
     stems.mul_(gain)
+    emit("progress", stage="analysing", fraction=0.0)
 
-    emit("progress", stage="writing", fraction=0.0)
-    result: list[dict[str, Any]] = []
-    rhythm = None
-    harmony, bass = np.zeros(length, dtype=np.float32), None
+    tracks = {name: stem.numpy() for name, stem in zip(model.sources, stems)}
+    for name, track in tracks.items():
+        write(track, job.out / f"{name}.f32")
+    loudness = Loudness(mix_rms * gain)
+    pieces = write_parts(parts, gain, loudness, job.out)
+    emit("result", gain=round(gain, 6), parts=pieces, unsplit=unsplit, **describe(tracks, mix.mean(0).numpy(), loudness))
 
-    def level_db(rms: float) -> float:
-        """Loudness against the full mix. Very low values mean that the
-        instrument is probably not in the song at all."""
-        return round(20 * float(np.log10(max(rms / gain / mix_rms, 1e-6))), 1)
 
-    for name, stem in zip(model.sources, stems):
-        result.append({"name": name, "level_db": level_db(float(stem.square().mean().sqrt()))})
-        stem.T.contiguous().numpy().astype("<f4", copy=False).tofile(job.out / f"{name}.f32")
-        present = result[-1]["level_db"] > -30
-        if name == "drums" and present:
-            rhythm = analyze.find_beats(stem.mean(0).numpy(), SAMPLE_RATE)
-        if name not in ("drums", "vocals"):
-            harmony += stem.mean(0).numpy()
-        if name == "bass" and present:
-            bass = stem.mean(0).numpy()
-    pieces = []
+def update(job: Update) -> None:
+    """Do everything that comes after the separation again."""
+    emit("progress", stage="analysing", fraction=0.0)
+    # Mapped rather than read: all tracks of a long song take gigabytes.
+    tracks = {name: np.memmap(path, dtype="<f4", mode="r").reshape(-1, CHANNELS).T for name, path in job.tracks.items()}
+    lengths = {track.shape[1] for track in tracks.values()}
+    if min(lengths) < SAMPLE_RATE // 10 or max(lengths) - min(lengths) > SAMPLE_RATE:
+        raise JobError("bad_audio", "too little audio, or tracks of different songs")
+    tracks = {name: track[:, : min(lengths)] for name, track in tracks.items()}
+    mix = np.zeros((CHANNELS, min(lengths)), dtype=np.float32)
+    for track in tracks.values():
+        if not np.isfinite(track).all():
+            raise JobError("bad_audio", "audio contains invalid samples")
+        mix += track
+
+    mix_rms = root_mean_square(mix) + 1e-12
+    parts, unsplit = guitar_parts(tracks, mix_rms)
+    peak = max((float(np.abs(part).max()) for part in parts.values()), default=0.0)
+    # The guitar was scaled together with everything else when it was separated.
+    # Its parts hardly ever go higher than all of it does.
+    gain = min(1.0, CEILING / peak) if peak > 1 else 1.0
+    loudness = Loudness(mix_rms)
+    pieces = write_parts(parts, gain, loudness, job.out)
+    emit("result", parts=pieces, unsplit=unsplit, **describe(tracks, mix.mean(0), loudness))
+
+
+def root_mean_square(audio: np.ndarray) -> float:
+    return float(np.sqrt(np.mean(np.square(audio))))
+
+
+@dataclass(frozen=True)
+class Loudness:
+    """Measures loudness against the full mix. Very low values mean that an
+    instrument is probably not in the song at all."""
+
+    mix_rms: float
+
+    def __call__(self, audio: np.ndarray) -> float:
+        return round(20 * float(np.log10(max(root_mean_square(audio) / self.mix_rms, 1e-6))), 1)
+
+
+def write(audio: np.ndarray, path: Path) -> None:
+    np.ascontiguousarray(audio.T).astype("<f4", copy=False).tofile(path)
+
+
+def write_parts(parts: dict[str, np.ndarray], gain: float, loudness: Loudness, out: Path) -> list[dict[str, Any]]:
+    written = []
     for name in list(parts):
         part = parts.pop(name) * gain
-        pieces.append({"name": name, "level_db": level_db(float(np.sqrt(np.mean(part**2))))})
-        part.T.astype("<f4").tofile(job.out / f"{name}.f32")
+        written.append({"name": name, "level_db": loudness(part)})
+        write(part, out / f"{name}.f32")
+    return written
+
+
+def describe(tracks: dict[str, np.ndarray], mix: np.ndarray, loudness: Loudness) -> dict[str, Any]:
+    """Say all that can be told about a song from its stems and its mono mix."""
+    levels = {name: loudness(track) for name, track in tracks.items()}
+    rhythm = None
+    harmony, bass = np.zeros(len(mix), dtype=np.float32), None
+    for name, track in tracks.items():
+        if name == "drums" and levels[name] > -30:
+            rhythm = analyze.find_beats(track.mean(0), SAMPLE_RATE)
+        if name not in ("drums", "vocals"):
+            harmony += track.mean(0)
+        if name == "bass" and levels[name] > -30:
+            bass = track.mean(0)
     if rhythm is None:
-        rhythm = analyze.find_beats(mix.mean(0).numpy(), SAMPLE_RATE)
+        rhythm = analyze.find_beats(mix, SAMPLE_RATE)
     bpm, beats = rhythm or (None, [])
     # Songs with nothing but drums or voices have no chords. What leaks from them
     # into the other tracks added up to -17 dB and less when measured.
     notes = None
-    if level_db(float(np.sqrt(np.mean(harmony**2)))) > -15:
+    if loudness(harmony) > -15:
         notes = analyze.find_notes(harmony, bass, SAMPLE_RATE)
     key, chords = analyze.find_chords(harmony, notes, SAMPLE_RATE, beats)
-    mono = ((name, stem.mean(0).numpy()) for name, stem in zip(model.sources, stems))
-    song = sections.find_sections(mono, notes, SAMPLE_RATE, beats)
-
-    emit(
-        "result",
-        stems=result,
-        gain=round(gain, 6),
-        bpm=bpm,
-        first_beat=beats[0] if beats else None,
-        beats=beats,
-        key=key,
-        chords=chords,
-        sections=song,
-        parts=pieces,
-        unsplit=unsplit,
-    )
+    mono = ((name, track.mean(0)) for name, track in tracks.items())
+    return {
+        "stems": [{"name": name, "level_db": level} for name, level in levels.items()],
+        "bpm": bpm,
+        "first_beat": beats[0] if beats else None,
+        "beats": beats,
+        "key": key,
+        "chords": chords,
+        "sections": sections.find_sections(mono, notes, SAMPLE_RATE, beats),
+        "tuning": notes and notes.tuning,
+    }
 
 
-def guitar_parts(sources: list[str], stems: Any, mix_rms: float) -> tuple[dict[str, np.ndarray], str]:
+def guitar_parts(tracks: dict[str, np.ndarray], mix_rms: float) -> tuple[dict[str, np.ndarray], str]:
     """Split the guitar, or say why not: "absent" or "narrow". See guitars.py."""
-    if "guitar" not in sources:
+    if "guitar" not in tracks:
         return {}, ""
-    guitar = stems[sources.index("guitar")].numpy()
+    guitar = np.asarray(tracks["guitar"])
     if np.sqrt(np.mean(guitar**2)) < 10 ** (-30 / 20) * mix_rms:
         return {}, "absent"
     middle, sides = guitars.split_guitar(guitar)
@@ -372,9 +435,14 @@ def main() -> int:
         if len(sys.argv) == 3 and sys.argv[1] == "devices" and sys.argv[2] in DEVICES:
             report_device(sys.argv[2])
             return 0
-        job = Job.parse(sys.stdin.buffer.readline(1 << 20).decode())
+        line = sys.stdin.buffer.readline(1 << 20).decode()
+        again = Update.parse(line)
+        job = Job.parse(line) if again is None else None
         exit_when_parent_dies()
-        separate(job)
+        if job:
+            separate(job)
+        elif again:
+            update(again)
         return 0
     except JobError as error:
         emit("error", code=error.code)

@@ -136,28 +136,17 @@ func (l *Local) Separate(ctx context.Context, req Request, progress func(Progres
 
 	plain := req.Model.ID == Plain.ID
 	if !plain { // converting is quick and needs little memory
-		select {
-		case l.slots <- struct{}{}:
-			defer func() { <-l.slots }()
-		case <-ctx.Done():
-			return Result{}, ctx.Err()
+		done, err := l.slot(ctx)
+		if err != nil {
+			return Result{}, err
 		}
+		defer done()
 	}
-
-	work, err := os.MkdirTemp(filepath.Dir(l.script), "job-")
+	decoded, separated, clean, err := l.workspace()
 	if err != nil {
-		return Result{}, fail(CodeFailed, "create work directory: %w", err)
+		return Result{}, err
 	}
-	defer os.RemoveAll(work)
-
-	// ffmpeg may write to its own folder only, so that even a hijacked decoder
-	// cannot touch the script or another stage's files.
-	decoded, separated := filepath.Join(work, "decoded"), filepath.Join(work, "separated")
-	for _, dir := range []string{decoded, separated} {
-		if err := os.Mkdir(dir, 0o700); err != nil {
-			return Result{}, fail(CodeFailed, "create work directory: %w", err)
-		}
-	}
+	defer clean()
 
 	progress(Progress{StageDecoding, 0})
 	mix := filepath.Join(decoded, "mix.f32")
@@ -184,26 +173,60 @@ func (l *Local) Separate(ctx context.Context, req Request, progress func(Progres
 	}
 	result.Seconds = duration.Seconds()
 	os.Remove(mix)
+	if err := l.encode(ctx, separated, outDir, result.tracks(req.Model), req.Formats, progress); err != nil {
+		return Result{}, err
+	}
+	return result, nil
+}
 
-	tracks := result.tracks(req.Model)
-	total := float64(len(tracks) * len(req.Formats))
+// slot waits for its turn to use the machine. The function it returns ends that.
+func (l *Local) slot(ctx context.Context) (done func(), err error) {
+	select {
+	case l.slots <- struct{}{}:
+		return func() { <-l.slots }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// workspace creates two folders for one song, and a function that removes them.
+// ffmpeg may write to its own folder only, so that even a hijacked decoder cannot
+// touch the script or another stage's files.
+func (l *Local) workspace() (decoded, separated string, clean func(), err error) {
+	work, err := os.MkdirTemp(filepath.Dir(l.script), "job-")
+	if err != nil {
+		return "", "", nil, fail(CodeFailed, "create work directory: %w", err)
+	}
+	decoded, separated = filepath.Join(work, "decoded"), filepath.Join(work, "separated")
+	for _, dir := range []string{decoded, separated} {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			os.RemoveAll(work)
+			return "", "", nil, fail(CodeFailed, "create work directory: %w", err)
+		}
+	}
+	return decoded, separated, func() { os.RemoveAll(work) }, nil
+}
+
+// encode turns the raw samples of tracks into files for the user.
+func (l *Local) encode(ctx context.Context, from, to string, tracks []string, formats []media.Format, progress func(Progress)) error {
+	total := float64(max(len(tracks)*len(formats), 1))
 	done := 0.0
-	for _, stem := range tracks {
-		raw := filepath.Join(separated, stem+".f32")
-		for _, format := range req.Formats {
+	for _, name := range tracks {
+		raw := filepath.Join(from, name+".f32")
+		for _, format := range formats {
 			progress(Progress{StageEncoding, done / total})
-			if err := l.tools.Encode(ctx, raw, filepath.Join(outDir, stem+"."+format.Ext), format); err != nil {
+			if err := l.tools.Encode(ctx, raw, filepath.Join(to, name+"."+format.Ext), format); err != nil {
 				if ctx.Err() != nil {
-					return Result{}, ctx.Err()
+					return ctx.Err()
 				}
-				return Result{}, fail(CodeFailed, "encode %s: %w", stem, err)
+				return fail(CodeFailed, "encode %s: %w", name, err)
 			}
 			done++
 		}
 		os.Remove(raw)
 	}
 	progress(Progress{StageEncoding, 1})
-	return result, nil
+	return nil
 }
 
 func decodeError(ctx context.Context, err error) error {
@@ -319,14 +342,18 @@ func (l *Local) runModel(ctx context.Context, model catalog.Model, device, mix, 
 	for _, file := range model.Files {
 		job.Weights = append(job.Weights, weights{filepath.Join(l.ModelDir, file.Name), file.SHA256})
 	}
+	// Generous: a slow CPU with the best model needs several times real time.
+	return l.runScript(ctx, job, model, out, 10*time.Minute+40*duration, progress)
+}
+
+// runScript has the script do a job, whose results go into out.
+func (l *Local) runScript(ctx context.Context, job any, model catalog.Model, out string, limit time.Duration, progress func(Progress)) (_ Result, triedGPU bool, _ error) {
 	line, err := json.Marshal(job)
 	if err != nil {
 		return Result{}, triedGPU, err
 	}
-
-	// Generous: a slow CPU with the best model needs several times real time.
 	parent := ctx
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute+40*duration)
+	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 
 	cmd := l.command(ctx, out)
@@ -366,6 +393,7 @@ func (l *Local) runModel(ctx context.Context, model catalog.Model, device, mix, 
 			Sections  []music.Section `json:"sections"`
 			Parts     []Stem          `json:"parts"`
 			Unsplit   string          `json:"unsplit"`
+			Tuning    *int            `json:"tuning"`
 			GPU       bool            `json:"gpu"`
 		}
 		if json.Unmarshal(scanner.Bytes(), &message) != nil {
@@ -373,7 +401,7 @@ func (l *Local) runModel(ctx context.Context, model catalog.Model, device, mix, 
 		}
 		switch message.Type {
 		case "progress":
-			if message.Stage == StageLoading || message.Stage == StageSeparating {
+			if message.Stage == StageLoading || message.Stage == StageSeparating || message.Stage == StageAnalysing {
 				progress(Progress{message.Stage, min(max(message.Fraction, 0), 1)})
 			}
 		case "device":
@@ -386,7 +414,7 @@ func (l *Local) runModel(ctx context.Context, model catalog.Model, device, mix, 
 				code = CodeNotReady
 			}
 		case "result":
-			result = &Result{Stems: message.Stems, Key: message.Key, Chords: message.Chords, Sections: message.Sections, Parts: message.Parts, Unsplit: message.Unsplit}
+			result = &Result{Analysis: Analysis, Stems: message.Stems, Key: message.Key, Chords: message.Chords, Sections: message.Sections, Parts: message.Parts, Unsplit: message.Unsplit, Tuning: message.Tuning}
 			if message.BPM != nil && message.FirstBeat != nil {
 				result.BPM, result.FirstBeat, result.Beats = *message.BPM, *message.FirstBeat, message.Beats
 			}
@@ -398,7 +426,7 @@ func (l *Local) runModel(ctx context.Context, model catalog.Model, device, mix, 
 	case parent.Err() != nil:
 		return Result{}, triedGPU, parent.Err()
 	case ctx.Err() != nil:
-		return Result{}, triedGPU, fail(CodeTimeout, "stopped after %v", 10*time.Minute+40*duration)
+		return Result{}, triedGPU, fail(CodeTimeout, "stopped after %v", limit)
 	case err != nil || result == nil:
 		if strings.Contains(fmt.Sprint(err), "signal: killed") {
 			code = CodeMemory // the kernel's out-of-memory killer

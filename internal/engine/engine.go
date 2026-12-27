@@ -21,6 +21,9 @@ type Backend interface {
 	// "<stem>.<ext>", and the same for the parts in the result. Failures are of
 	// type *Error, or the context's error.
 	Separate(ctx context.Context, req Request, progress func(Progress)) (Result, error)
+	// Update looks again at a song that was separated before, and writes only the
+	// parts in the result into req.OutDir.
+	Update(ctx context.Context, req UpdateRequest, progress func(Progress)) (Result, error)
 	// Check reports whether the backend is ready to work.
 	Check(ctx context.Context) error
 }
@@ -29,6 +32,15 @@ type Backend interface {
 type Request struct {
 	Input       string // path of an untrusted audio file
 	OutDir      string // existing directory
+	Model       catalog.Model
+	Formats     []media.Format
+	MaxDuration time.Duration
+}
+
+// UpdateRequest is a song that was separated before, perhaps by an older engine.
+type UpdateRequest struct {
+	Tracks      map[string]string // the path of every stem of the model
+	OutDir      string            // existing directory
 	Model       catalog.Model
 	Formats     []media.Format
 	MaxDuration time.Duration
@@ -46,12 +58,21 @@ const (
 	StageDecoding   = "decoding"
 	StageLoading    = "loading"
 	StageSeparating = "separating"
+	StageAnalysing  = "analysing"
 	StageEncoding   = "encoding"
 	StageReceiving  = "receiving" // remote backends only
 )
 
+// Analysis is the version of what this engine finds out about a song once it is
+// separated. It goes up when there is something new, so that older songs can be
+// updated.
+const Analysis = 1
+
 // Result describes the separated song.
 type Result struct {
+	// Analysis is the version of the engine's. Older ones send none.
+	Analysis int `json:"analysis,omitempty"`
+
 	Seconds float64 `json:"seconds"`
 	Stems   []Stem  `json:"stems"`
 	// BPM and FirstBeat (in seconds) are zero when no clear pulse was found.
@@ -71,7 +92,13 @@ type Result struct {
 	// for models without a guitar track, and for older engines.
 	Parts   []Stem `json:"parts,omitempty"`
 	Unsplit string `json:"unsplit,omitempty"`
+	// Tuning is how far the recording is from A = 440 Hz, in cents: above zero it is
+	// sharp. It is nil when the notes don't tell, or the engine is an older one.
+	Tuning *int `json:"tuning,omitempty"`
 }
+
+// OutOfTune is how many cents off a recording has to be before anybody notices.
+const OutOfTune = 5
 
 // Names of the parts of the guitar track.
 const (
@@ -165,6 +192,12 @@ func (r Result) validate(model catalog.Model) error {
 	default:
 		return errors.New("unexpected reason in result")
 	}
+	if r.Analysis < 0 || r.Analysis > 1000 {
+		return errors.New("version out of range")
+	}
+	if r.Tuning != nil && (*r.Tuning < -50 || *r.Tuning > 50) {
+		return errors.New("tuning out of range")
+	}
 	if len(r.Sections) > maxSections {
 		return errors.New("too many sections in result")
 	}
@@ -196,6 +229,7 @@ const (
 	CodeNotReady    = "not_ready"
 	CodeBusy        = "busy"
 	CodeUnreachable = "unreachable"
+	CodeOutdated    = "outdated"
 	CodeFailed      = "failed"
 )
 
@@ -209,6 +243,7 @@ var messages = map[string]string{
 	CodeNotReady:    "The separation engine isn't set up yet.",
 	CodeBusy:        "The separation engine is busy. Try again soon.",
 	CodeUnreachable: "The separation engine can't be reached.",
+	CodeOutdated:    "The separation engine is an older version, which can't do that yet.",
 	CodeFailed:      "Something went wrong while separating that recording.",
 }
 

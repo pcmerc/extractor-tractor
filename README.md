@@ -9,6 +9,8 @@ everything else, so that you can mute your own part and play along.
   export of your own backing track.
 - **Key and chords**, found in the recording and shown while the song plays, also
   for a guitar with a capo or a trumpet. You can correct them by hand.
+- **Tuning:** says how far the recording is from concert pitch, and corrects it with
+  one click, so that you don't have to retune your instrument.
 - **Two guitars apart**: many recordings have one guitar in the middle and another at
   the sides, which can then be muted one by one.
 - **Suggested sections**: the likely verses and choruses, ready to loop.
@@ -53,7 +55,9 @@ extractor-tractor mix -mute guitar -speed 0.8 -key -2 "My Song - stems"
 
 If the guitar track can be [split further](#two-guitars-apart), its parts are in the
 folder `guitar parts`. `mix` knows them too: `-mute guitar-middle` leaves the
-guitar at the sides.
+guitar at the sides. Songs that you separated with an older version get what newer
+ones find out with `extractor-tractor update "My Song - stems"`; the tracks stay as
+they are.
 
 `-model` chooses what to split into:
 
@@ -167,10 +171,15 @@ Then open <http://localhost:8080>.
   your own songs are stored with the song on the server. For songs that someone
   shared with you, they stay in your browser until you sign out.
 
-Songs that were separated by version 0.2 or older have no beats and chords, and
-those from before version 0.6 no suggested sections. Without beats, the metronome
-clicks evenly at the song's tempo, which can drift from the band. Upload such a
-song again to change that.
+### Songs from older versions
+
+New versions find out more about a song. Songs that are here already get that too,
+without being uploaded again: choose *Update* on the song's page, or *Update all* in
+your list. It takes less time than separating a song, and you can go on playing
+meanwhile. The tracks, your sections, corrected chords, settings, setlists and links
+stay. Songs from before version 0.8 get the tuning, those from before 0.7 also the
+[guitar in two parts](#two-guitars-apart), and older ones the chords, suggested
+sections and beats for the metronome.
 
 ### Your songs
 
@@ -238,6 +247,19 @@ minor were right 77% of the time, and the key in 131 of them. The same recording
 helped to tune the program, so expect a bit less. Songs with nothing but drums or
 voices get no chords.
 
+### Tuning
+
+Old recordings, live ones and those that were sped up are often a bit higher or lower
+than an instrument that is tuned to A = 440 Hz. The player says by how much, in cents:
+100 are a semitone. *Correct it* brings the song to concert pitch. You can also enter
+any number up to 50, for example to match a piano that you can't tune. This is part of
+*Save this mix* too. On the command line, `separate` says which `mix -key` corrects it.
+
+In a test with 14 recordings that were shifted on purpose, the shift was found to
+within 2 cents, which nobody can hear. Songs where the instruments don't agree, or
+with little but drums and voices, show no tuning. A recording that is about half a
+semitone off could be meant either way, so check that the key is what you expect.
+
 ### Two guitars apart
 
 With the model `6stem`, the guitar track is split once more, by where it sounds: in
@@ -251,8 +273,6 @@ the sides, but not always. In a test with 43 rock songs that have a guitar:
   things. In the others they are mostly one guitar that was recorded twice or has an
   effect.
 - 15 could not, because the whole guitar sounds from the same place. The player says so.
-
-Songs from before version 0.7 have to be uploaded again for this.
 
 #### Lead and rhythm with Music.AI
 

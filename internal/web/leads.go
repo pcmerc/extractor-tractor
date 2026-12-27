@@ -183,9 +183,7 @@ func (s *Server) leadView(job store.Job) *leadView {
 	case store.Failed:
 		view.Error = musicai.Message(job.Lead.Error)
 	case store.Running:
-		s.mu.Lock()
-		view.Stage = s.progress[job.ID].Stage
-		s.mu.Unlock()
+		view.Stage = s.progressOf(job.ID, leading).Stage
 	}
 	return view
 }
@@ -232,9 +230,7 @@ func (s *Server) postLead(w http.ResponseWriter, r *http.Request, user store.Use
 		httpx.Error(w, http.StatusConflict, "no_key", "Enter your Music.AI key first.")
 		return
 	}
-	if free, err := freeDisk(s.dir); err != nil || free < s.config.MinFreeDisk {
-		slog.Error("too little free disk space for guitar tracks", "free", free, "error", err)
-		httpx.Error(w, http.StatusServiceUnavailable, "full", "The server is out of space. Try again later.")
+	if !s.enoughDisk(w) {
 		return
 	}
 	if !s.leading.start(user.ID) {
@@ -290,17 +286,8 @@ func (s *Server) leadWork(ctx context.Context) {
 
 func (s *Server) splitLead(parent context.Context, task leadTask) {
 	id := task.job.ID
-	ctx, cancel := context.WithCancel(parent)
-	defer cancel()
-	s.mu.Lock()
-	s.running[id] = cancel // for when the song is deleted
-	s.mu.Unlock()
-	defer func() {
-		s.mu.Lock()
-		delete(s.running, id)
-		delete(s.progress, id)
-		s.mu.Unlock()
-	}()
+	ctx, end := s.begin(parent, id, leading)
+	defer end()
 	// It may have been deleted before that.
 	if _, err := s.store.Job(ctx, task.job.UserID, id); err != nil {
 		return
@@ -358,11 +345,7 @@ func (s *Server) lead(ctx context.Context, task leadTask, remote *string) error 
 	if err := s.config.MusicAI.Split(ctx, task.key, musicai.Job{
 		Workflow: task.workflow, Input: filepath.Join(songDir, "guitar."+stemFormats[0].Ext), Type: stemFormats[0].ContentType, Lead: answer(names[0]), Rhythm: answer(names[1]),
 		MaxFile: max(s.config.MaxUpload, 500<<20), ID: *remote, Started: setRemote,
-		Stage: func(stage string) {
-			s.mu.Lock()
-			s.progress[task.job.ID] = engine.Progress{Stage: stage}
-			s.mu.Unlock()
-		},
+		Stage: func(stage string) { s.report(task.job.ID, leading, engine.Progress{Stage: stage}) },
 	}); err != nil {
 		return err
 	}

@@ -79,8 +79,45 @@ type Server struct {
 	seal                                                cipher.AEAD
 
 	mu       sync.Mutex
-	running  map[string]context.CancelFunc
-	progress map[string]engine.Progress
+	running  map[activity]context.CancelFunc
+	progress map[activity]engine.Progress
+}
+
+// activity is some work on a song. Different kinds can go on at the same time.
+type activity struct{ job, kind string }
+
+const (
+	separating = "separating"
+	leading    = "leading" // splitting the guitar track at Music.AI
+	updating   = "updating"
+)
+
+// begin notes that work on a song starts. Deleting the song stops it. The function it
+// returns must be called at the end.
+func (s *Server) begin(parent context.Context, id, kind string) (context.Context, func()) {
+	ctx, cancel := context.WithCancel(parent)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.running[activity{id, kind}] = cancel
+	return ctx, func() {
+		cancel()
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		delete(s.running, activity{id, kind})
+		delete(s.progress, activity{id, kind})
+	}
+}
+
+func (s *Server) report(id, kind string, p engine.Progress) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.progress[activity{id, kind}] = p
+}
+
+func (s *Server) progressOf(id, kind string) engine.Progress {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.progress[activity{id, kind}]
 }
 
 // New prepares the application. Run must be called to process jobs.
@@ -122,8 +159,8 @@ func New(config Config, db *store.Store, backend engine.Backend) (*Server, error
 		leading:    oneAtATime{limit: 1},
 		wake:       make(chan struct{}, 1),
 		leads:      make(chan leadTask, 20),
-		running:    map[string]context.CancelFunc{},
-		progress:   map[string]engine.Progress{},
+		running:    map[activity]context.CancelFunc{},
+		progress:   map[activity]engine.Progress{},
 	}
 	if config.MusicAI != nil {
 		if s.seal, err = openSeal(filepath.Join(config.DataDir, "cookie.key")); err != nil {
@@ -171,6 +208,8 @@ func (s *Server) routes(assets fs.FS) http.Handler {
 	mux.HandleFunc("GET /api/jobs/{id}/archive", s.getArchive(s.ownJob))
 	mux.HandleFunc("PATCH /api/jobs/{id}/practice", s.signedIn(s.patchPractice))
 	mux.HandleFunc("POST /api/jobs/{id}/coach", s.signedIn(s.postCoach))
+	mux.HandleFunc("POST /api/jobs/{id}/update", s.signedIn(s.postUpdate))
+	mux.HandleFunc("POST /api/updates", s.signedIn(s.postUpdates))
 	mux.HandleFunc("GET /api/setlists", s.signedIn(s.getSetlists))
 	mux.HandleFunc("POST /api/setlists", s.signedIn(s.postSetlist))
 	mux.HandleFunc("PUT /api/setlists/{id}", s.signedIn(s.putSetlist))
@@ -302,7 +341,7 @@ func (s *Server) notify() {
 }
 
 func (s *Server) work(ctx context.Context) {
-	ready := true
+	ready, updatesFirst := true, false
 	for ctx.Err() == nil {
 		// Leave jobs in the queue while the engine is away, rather than using up
 		// their attempts.
@@ -311,20 +350,27 @@ func (s *Server) work(ctx context.Context) {
 				slog.Error("engine is not ready; jobs will wait", "error", err)
 			}
 			ready = false
-			select {
-			case <-ctx.Done():
-			case <-time.After(10 * time.Second):
-			}
+			pause(ctx)
 			continue
 		}
 		if !ready {
 			slog.Info("engine is ready again")
 			ready = true
 		}
-		job, err := s.store.NextJob(ctx)
+		// Take turns, so that neither new songs nor updates keep the others waiting.
+		next, other := s.nextJob, s.nextUpdate
+		if updatesFirst {
+			next, other = other, next
+		}
+		err := next(ctx)
 		if err == nil {
-			s.notify() // there may be more for another worker
-			s.process(ctx, job)
+			updatesFirst = !updatesFirst
+			continue
+		}
+		if errors.Is(err, store.ErrNotFound) {
+			err = other(ctx)
+		}
+		if err == nil {
 			continue
 		}
 		if !errors.Is(err, store.ErrNotFound) && ctx.Err() == nil {
@@ -338,18 +384,37 @@ func (s *Server) work(ctx context.Context) {
 	}
 }
 
+// nextJob processes the next song in the queue, if there is one.
+func (s *Server) nextJob(ctx context.Context) error {
+	job, err := s.store.NextJob(ctx)
+	if err == nil {
+		s.notify() // there may be more for another worker
+		s.process(ctx, job)
+	}
+	return err
+}
+
+// nextUpdate does the same for songs to be updated.
+func (s *Server) nextUpdate(ctx context.Context) error {
+	job, err := s.store.NextUpdate(ctx)
+	if err == nil {
+		s.notify()
+		s.processUpdate(ctx, job)
+	}
+	return err
+}
+
+// pause waits before something is tried again.
+func pause(ctx context.Context) {
+	select {
+	case <-ctx.Done():
+	case <-time.After(10 * time.Second):
+	}
+}
+
 func (s *Server) process(parent context.Context, job store.Job) {
-	ctx, cancel := context.WithCancel(parent)
-	defer cancel()
-	s.mu.Lock()
-	s.running[job.ID] = cancel
-	s.mu.Unlock()
-	defer func() {
-		s.mu.Lock()
-		delete(s.running, job.ID)
-		delete(s.progress, job.ID)
-		s.mu.Unlock()
-	}()
+	ctx, end := s.begin(parent, job.ID, separating)
+	defer end()
 
 	start := time.Now()
 	result, err := s.separate(ctx, job)
@@ -368,10 +433,7 @@ func (s *Server) process(parent context.Context, job store.Job) {
 		if err := s.store.Requeue(parent, job.ID); err != nil {
 			slog.Error("requeue job", "job", job.ID, "error", err)
 		}
-		select {
-		case <-parent.Done():
-		case <-time.After(10 * time.Second):
-		}
+		pause(parent)
 		return
 	}
 	switch err := s.store.FinishJob(parent, job.ID, result, code); {
@@ -395,21 +457,18 @@ func (s *Server) separate(ctx context.Context, job store.Job) (engine.Result, er
 	return s.engine.Separate(ctx, engine.Request{
 		Input: filepath.Join(s.dir, job.ID, "input"), OutDir: filepath.Join(s.dir, job.ID),
 		Model: model, Formats: stemFormats, MaxDuration: s.config.MaxDuration,
-	}, func(p engine.Progress) {
-		s.mu.Lock()
-		s.progress[job.ID] = p
-		s.mu.Unlock()
-	})
+	}, func(p engine.Progress) { s.report(job.ID, separating, p) })
 }
 
 // removeFiles deletes everything stored for a job, stopping it first.
 func (s *Server) removeFiles(id string) {
 	s.mu.Lock()
-	cancel := s.running[id]
-	s.mu.Unlock()
-	if cancel != nil {
-		cancel()
+	for _, kind := range []string{separating, leading, updating} {
+		if cancel := s.running[activity{id, kind}]; cancel != nil {
+			cancel()
+		}
 	}
+	s.mu.Unlock()
 	if err := os.RemoveAll(filepath.Join(s.dir, filepath.Base(id))); err != nil {
 		slog.Error("remove job files", "job", id, "error", err)
 	}

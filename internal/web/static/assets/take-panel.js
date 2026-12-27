@@ -183,7 +183,7 @@ export function takePanel({ job, own, state, player, draw, lock, choose, bins })
     if (!recording) return notify("That was too short, so there is no new take.");
     if (recording.peak < SILENCE) return notify("The microphone picked up nothing. Check that it's on and that the right one is chosen.", true);
     const made = {
-      song: job.id, own, number: Math.max(0, ...takes.map(({ number }) => number)) + 1, start: from, rate: state.rate, semitones: state.semitones,
+      song: job.id, own, number: Math.max(0, ...takes.map(({ number }) => number)) + 1, start: from, rate: state.rate, semitones: state.shift,
       delay: clamp(estimate + correction(), 0, MAX_DELAY), estimate,
     };
     let problem = distorted ? "Part of the recording is distorted because it was too loud. Turn the microphone down for the next one." : "";

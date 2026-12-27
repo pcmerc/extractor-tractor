@@ -5,6 +5,8 @@ Everything here takes plain samples and returns numbers. It needs only NumPy.
 
 from __future__ import annotations
 
+from typing import NamedTuple
+
 import numpy as np
 
 # --------------------------------------------------------------------------
@@ -137,6 +139,8 @@ def find_beats(audio: np.ndarray, rate: int) -> tuple[float, list[float]] | None
 # Chords and key
 
 LOWEST, HIGHEST = 28, 88  # MIDI notes looked for: E1 to E6
+# How much the notes of a recording have to agree about its tuning, from 0 to 1.
+IN_TUNE = 0.25
 STEPS = 3  # spectrum lines per semitone
 # The notes of each kind of chord, counted from its root, and how much better
 # than a plain chord it has to fit. Singers and solos add notes of their own, so
@@ -156,10 +160,10 @@ MAJOR = np.array([0.238, 0.006, 0.111, 0.006, 0.137, 0.094, 0.016, 0.214, 0.009,
 MINOR = np.array([0.220, 0.006, 0.104, 0.123, 0.019, 0.103, 0.012, 0.214, 0.062, 0.022, 0.061, 0.052])
 
 
-def note_strengths(audio: np.ndarray, rate: int) -> tuple[np.ndarray, float]:
+def note_strengths(audio: np.ndarray, rate: int) -> tuple[np.ndarray, float, tuple[float, float]]:
     """Measure how strongly each note from LOWEST to HIGHEST sounds over time.
 
-    Returns one row per moment, and how many there are per second. The strings
+    Returns one row per moment, how many there are per second, and the tuning. The strings
     and pipes of real instruments sound at many frequencies at once, so the
     spectrum is explained as a sum of whole notes with their overtones. Otherwise
     a single C would look like a C major chord.
@@ -179,7 +183,8 @@ def note_strengths(audio: np.ndarray, rate: int) -> tuple[np.ndarray, float]:
         index = np.arange(window)[None, :] + hop * np.arange(start, stop)[:, None]
         magnitudes[start:stop] = np.abs(np.fft.rfft(padded[index] * hann, axis=1))[:, :limit]
 
-    lines = lines + tuning(magnitudes, frequencies[:limit])
+    tuned = tuning(magnitudes, frequencies[:limit])
+    lines = lines + tuned[0]
     wanted = 440 * 2 ** ((lines - 69) / 12)
     position = wanted / frequencies[1]
     left = position.astype(int)
@@ -212,21 +217,23 @@ def note_strengths(audio: np.ndarray, rate: int) -> tuple[np.ndarray, float]:
     strengths = target.copy()
     for _ in range(60):
         strengths *= target / (strengths @ overlap + 1e-6)
-    return strengths, rate / hop
+    return strengths, rate / hop, tuned
 
 
-def tuning(magnitudes: np.ndarray, frequencies: np.ndarray) -> float:
-    """Return how far the recording is from concert pitch, in semitones."""
+def tuning(magnitudes: np.ndarray, frequencies: np.ndarray) -> tuple[float, float]:
+    """Return how far the recording is from concert pitch, in semitones, and how
+    much its notes agree about that, from 0 to 1."""
     total = magnitudes.sum(axis=0)
     inner = total[1:-1]
     peaks = 1 + np.flatnonzero((inner > total[:-2]) & (inner > total[2:]) & (frequencies[1:-1] > 100))
     if len(peaks) == 0:
-        return 0.0
+        return 0.0, 0.0
     # The true top lies between the measured frequencies: fit a parabola.
     a, b, c = np.log(total[peaks - 1] + 1e-9), np.log(total[peaks] + 1e-9), np.log(total[peaks + 1] + 1e-9)
     exact = (peaks + 0.5 * (a - c) / (a - 2 * b + c - 1e-12)) * frequencies[1]
     angle = 2j * np.pi * (69 + 12 * np.log2(exact / 440))
-    return float(np.angle(np.sum(total[peaks] * np.exp(angle))) / (2 * np.pi))
+    mean = np.sum(total[peaks] * np.exp(angle)) / np.sum(total[peaks])
+    return float(np.angle(mean) / (2 * np.pi)), float(np.abs(mean))
 
 
 def fold(strengths: np.ndarray, weights: np.ndarray) -> np.ndarray:
@@ -250,24 +257,32 @@ def find_key(notes: np.ndarray) -> int:
     return int(np.argmax([np.corrcoef(profile, notes)[0, 1] for profile in profiles]))
 
 
-def find_notes(harmony: np.ndarray, bass: np.ndarray | None, rate: int) -> tuple[np.ndarray, np.ndarray, float] | None:
-    """Return how strongly each of the twelve notes sounds over time, from mono
-    audio: in the middle and high registers, in the low one, and how many rows
-    there are per second. Returns None if there is next to nothing to hear.
+class Notes(NamedTuple):
+    """How strongly each of the twelve notes sounds over time."""
+
+    upper: np.ndarray  # in the middle and high registers
+    lower: np.ndarray  # in the low one
+    fps: float  # rows per second
+    tuning: int | None  # cents from concert pitch, if the notes agree about it
+
+
+def find_notes(harmony: np.ndarray, bass: np.ndarray | None, rate: int) -> Notes | None:
+    """Return the notes in mono audio, or None if there is next to nothing to hear.
 
     `harmony` is everything but drums and voices. `bass` is the bass alone, if
     there is one: its notes tell C major seven from E minor.
     """
     if len(harmony) / rate < 4 or float(np.abs(harmony).max(initial=0)) < 1e-3:
         return None
-    strengths, fps = note_strengths(harmony, rate)
+    strengths, fps, (tuned, agreement) = note_strengths(harmony, rate)
     low = strengths if bass is None else note_strengths(bass, rate)[0]
     notes = np.arange(LOWEST, HIGHEST + 1)
     upper = fold(strengths, np.clip((notes - 45) / 12, 0, 1) * np.clip((HIGHEST - notes) / 12, 0, 1))
-    return upper, fold(low, np.clip((57 - notes) / 12, 0, 1)), fps
+    lower = fold(low, np.clip((57 - notes) / 12, 0, 1))
+    return Notes(upper, lower, fps, round(100 * tuned) if agreement > IN_TUNE else None)
 
 
-def find_chords(harmony: np.ndarray, notes: tuple[np.ndarray, np.ndarray, float] | None, rate: int, beats: list[float]) -> tuple[dict | None, list[dict]]:
+def find_chords(harmony: np.ndarray, notes: Notes | None, rate: int, beats: list[float]) -> tuple[dict | None, list[dict]]:
     """Return the key and the chords of a song.
 
     `harmony` is the same audio that `notes` was found in, with find_notes. Chords
@@ -279,7 +294,7 @@ def find_chords(harmony: np.ndarray, notes: tuple[np.ndarray, np.ndarray, float]
     """
     if notes is None:
         return None, []
-    upper, lower, fps = notes
+    upper, lower, fps, _ = notes
     seconds = len(harmony) / rate
 
     # One row per half beat, or per quarter of a second.

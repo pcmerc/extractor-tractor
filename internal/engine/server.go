@@ -24,6 +24,7 @@ import (
 // Server offers a Backend to remote clients over HTTP.
 //
 //	POST   /v1/jobs?model=ID&formats=flac,mp3   the audio file as the body; "plain" only converts it
+//	POST   /v1/updates?model=ID&formats=...     the stems of an older song, as a multipart body with one part each
 //	GET    /v1/jobs/{id}                        state, progress and result
 //	GET    /v1/jobs/{id}/files/{stem}.{ext}     one finished file
 //	DELETE /v1/jobs/{id}                        cancel, or clean up when done
@@ -112,6 +113,7 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/health", s.health)
 	mux.HandleFunc("POST /v1/jobs", s.create)
+	mux.HandleFunc("POST /v1/updates", s.createUpdate)
 	mux.HandleFunc("GET /v1/jobs/{id}", s.status)
 	mux.HandleFunc("GET /v1/jobs/{id}/files/{file}", s.file)
 	mux.HandleFunc("DELETE /v1/jobs/{id}", s.remove)
@@ -143,6 +145,25 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) create(w http.ResponseWriter, r *http.Request) {
+	s.start(w, r, func(job *serverJob) error {
+		file, err := os.OpenFile(filepath.Join(job.dir, "input"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err != nil {
+			return err
+		}
+		_, err = io.Copy(file, httpx.Body(w, r, s.limits.MaxUpload))
+		return errors.Join(err, file.Close())
+	}, func(ctx context.Context, job *serverJob, progress func(Progress)) (Result, error) {
+		input := filepath.Join(job.dir, "input")
+		defer os.Remove(input)
+		return s.backend.Separate(ctx, Request{
+			Input: input, OutDir: filepath.Join(job.dir, "stems"), Model: job.model, Formats: job.formats, MaxDuration: s.limits.MaxDuration,
+		}, progress)
+	})
+}
+
+// start answers a request for a new job. First receive stores what the client sends
+// in the job's folder, then run does the work while the client asks how it is going.
+func (s *Server) start(w http.ResponseWriter, r *http.Request, receive func(*serverJob) error, run func(context.Context, *serverJob, func(Progress)) (Result, error)) {
 	query := r.URL.Query()
 	model, ok := findModel(query.Get("model"))
 	if !ok {
@@ -181,8 +202,11 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	input := filepath.Join(job.dir, "input")
-	if err := s.receive(w, r, job.dir, input); err != nil {
+	err := os.MkdirAll(filepath.Join(job.dir, "stems"), 0o700)
+	if err == nil {
+		err = receive(job)
+	}
+	if err != nil {
 		close(job.finished)
 		s.drop(id)
 		if errors.Is(err, httpx.ErrTooLarge) {
@@ -197,14 +221,11 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 
 	go func() {
 		defer close(job.finished)
-		result, err := s.backend.Separate(ctx, Request{
-			Input: input, OutDir: filepath.Join(job.dir, "stems"), Model: model, Formats: formats, MaxDuration: s.limits.MaxDuration,
-		}, func(p Progress) {
+		result, err := run(ctx, job, func(p Progress) {
 			s.mu.Lock()
 			job.status.Progress = p
 			s.mu.Unlock()
 		})
-		os.Remove(input)
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		if err != nil {
@@ -217,18 +238,6 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 		job.status = Status{State: "done", Progress: Progress{Stage: StageEncoding, Fraction: 1}, Result: &result}
 	}()
 	httpx.JSON(w, http.StatusCreated, map[string]string{"id": id})
-}
-
-func (s *Server) receive(w http.ResponseWriter, r *http.Request, dir, input string) error {
-	if err := os.MkdirAll(filepath.Join(dir, "stems"), 0o700); err != nil {
-		return err
-	}
-	file, err := os.OpenFile(input, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	if err != nil {
-		return err
-	}
-	_, err = io.Copy(file, httpx.Body(w, r, s.limits.MaxUpload))
-	return errors.Join(err, file.Close())
 }
 
 // use finds a job and keeps it from being reaped until release is called.

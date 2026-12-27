@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/pcmerc/extractor-tractor/internal/catalog"
 	"github.com/pcmerc/extractor-tractor/internal/httpx"
 	"github.com/pcmerc/extractor-tractor/internal/media"
 )
@@ -48,7 +49,7 @@ func NewRemote(address, token string, insecure bool) (*Remote, error) {
 	}, nil
 }
 
-func (r *Remote) do(ctx context.Context, method, path string, query url.Values, body io.Reader, size int64) (*http.Response, error) {
+func (r *Remote) do(ctx context.Context, method, path string, query url.Values, body io.Reader, size int64, contentType string) (*http.Response, error) {
 	target := *r.base
 	target.Path += path
 	target.RawQuery = query.Encode()
@@ -59,7 +60,7 @@ func (r *Remote) do(ctx context.Context, method, path string, query url.Values, 
 	req.Header.Set("Authorization", "Bearer "+r.token)
 	if body != nil {
 		req.ContentLength = size
-		req.Header.Set("Content-Type", "application/octet-stream")
+		req.Header.Set("Content-Type", contentType)
 	}
 	return r.client.Do(req)
 }
@@ -84,7 +85,7 @@ func refusal(response *http.Response) error {
 func (r *Remote) call(ctx context.Context, method, path string, into any) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	response, err := r.do(ctx, method, path, nil, nil, 0)
+	response, err := r.do(ctx, method, path, nil, nil, 0, "")
 	if err != nil {
 		return &Error{Code: CodeUnreachable, Cause: err}
 	}
@@ -118,6 +119,12 @@ func (r *Remote) separate(ctx context.Context, req Request, progress func(Progre
 	if err != nil {
 		return Result{}, err
 	}
+	return r.collect(ctx, id, req.OutDir, req.Model, req.Formats, req.MaxDuration, Result.tracks, progress)
+}
+
+// collect waits for a job and fetches the files that wanted lists.
+func (r *Remote) collect(ctx context.Context, id, outDir string, model catalog.Model, formats []media.Format, maxDuration time.Duration,
+	wanted func(Result, catalog.Model) []string, progress func(Progress)) (Result, error) {
 	path := "/v1/jobs/" + url.PathEscape(id)
 	// Free the engine's disk, or stop its work, whatever happens here.
 	defer r.call(context.WithoutCancel(ctx), "DELETE", path, nil)
@@ -126,17 +133,16 @@ func (r *Remote) separate(ctx context.Context, req Request, progress func(Progre
 	if err != nil {
 		return Result{}, err
 	}
-	if err := status.Result.validate(req.Model); err != nil {
+	if err := status.Result.validate(model); err != nil {
 		return Result{}, fail(CodeFailed, "engine result: %w", err)
 	}
-
-	tracks := status.Result.tracks(req.Model)
-	total := float64(len(tracks) * len(req.Formats))
+	tracks := wanted(*status.Result, model)
+	total := float64(max(len(tracks)*len(formats), 1))
 	done := 0.0
-	for _, stem := range tracks {
-		for _, format := range req.Formats {
+	for _, name := range tracks {
+		for _, format := range formats {
 			progress(Progress{StageReceiving, done / total})
-			if err := r.fetch(ctx, path, stem, format, req); err != nil {
+			if err := r.fetch(ctx, path, name+"."+format.Ext, outDir, trackLimit(maxDuration)); err != nil {
 				return Result{}, err
 			}
 			done++
@@ -144,6 +150,12 @@ func (r *Remote) separate(ctx context.Context, req Request, progress func(Progre
 	}
 	progress(Progress{StageReceiving, 1})
 	return *status.Result, nil
+}
+
+// trackLimit is the size of uncompressed audio of the longest allowed song. No track
+// is larger than that.
+func trackLimit(longest time.Duration) int64 {
+	return int64((longest.Seconds()+10)*media.SampleRate*8) + 1<<20
 }
 
 func (r *Remote) send(ctx context.Context, req Request, progress func(Progress)) (string, error) {
@@ -156,19 +168,28 @@ func (r *Remote) send(ctx context.Context, req Request, progress func(Progress))
 	if err != nil {
 		return "", err
 	}
-	names := make([]string, len(req.Formats))
-	for i, format := range req.Formats {
-		names[i] = format.Name
-	}
-	query := url.Values{"model": {req.Model.ID}, "formats": {strings.Join(names, ",")}}
+	query := url.Values{"model": {req.Model.ID}, "formats": {formatNames(req.Formats)}}
 	reader := &counting{Reader: file, report: func(n int64) {
 		progress(Progress{StageSending, float64(n) / float64(max(info.Size(), 1))})
 	}}
-	response, err := r.do(ctx, "POST", "/v1/jobs", query, reader, info.Size())
+	response, err := r.do(ctx, "POST", "/v1/jobs", query, reader, info.Size(), "application/octet-stream")
 	if err != nil {
 		return "", &Error{Code: CodeUnreachable, Cause: err}
 	}
 	defer response.Body.Close()
+	return created(response)
+}
+
+func formatNames(formats []media.Format) string {
+	names := make([]string, len(formats))
+	for i, format := range formats {
+		names[i] = format.Name
+	}
+	return strings.Join(names, ",")
+}
+
+// created reads the ID of a new job.
+func created(response *http.Response) (string, error) {
 	if response.StatusCode != http.StatusCreated {
 		return "", refusal(response)
 	}
@@ -205,7 +226,7 @@ func (r *Remote) wait(ctx context.Context, path string, progress func(Progress))
 				return status, fail(Code(&Error{Code: status.Error}), "engine reported %q", status.Error)
 			}
 			switch p := status.Progress; p.Stage {
-			case StageDecoding, StageLoading, StageSeparating, StageEncoding:
+			case StageDecoding, StageLoading, StageSeparating, StageAnalysing, StageEncoding:
 				progress(Progress{p.Stage, min(max(p.Fraction, 0), 1)})
 			}
 		}
@@ -217,9 +238,8 @@ func (r *Remote) wait(ctx context.Context, path string, progress func(Progress))
 	}
 }
 
-func (r *Remote) fetch(ctx context.Context, path, stem string, format media.Format, req Request) error {
-	name := stem + "." + format.Ext
-	response, err := r.do(ctx, "GET", path+"/files/"+name, nil, nil, 0)
+func (r *Remote) fetch(ctx context.Context, path, name, outDir string, limit int64) error {
+	response, err := r.do(ctx, "GET", path+"/files/"+name, nil, nil, 0, "")
 	if err != nil {
 		return &Error{Code: CodeUnreachable, Cause: err}
 	}
@@ -227,12 +247,10 @@ func (r *Remote) fetch(ctx context.Context, path, stem string, format media.Form
 	if response.StatusCode != http.StatusOK {
 		return refusal(response)
 	}
-	file, err := os.Create(filepath.Join(req.OutDir, name))
+	file, err := os.Create(filepath.Join(outDir, name))
 	if err != nil {
 		return err
 	}
-	// No stem is larger than uncompressed audio of the longest allowed song.
-	limit := int64((req.MaxDuration.Seconds()+10)*media.SampleRate*8) + 1<<20
 	n, err := io.Copy(file, io.LimitReader(response.Body, limit+1))
 	if err = errors.Join(err, file.Close()); err != nil {
 		return &Error{Code: CodeUnreachable, Cause: err}

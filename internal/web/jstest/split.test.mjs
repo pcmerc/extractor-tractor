@@ -31,7 +31,7 @@ test("tracks that are off make no sound and silence nobody", () => {
 test("says why a guitar can't be split", () => {
   assert.match(splitNote({ unsplit: "narrow" }, "", false), /same place.*can't be split here\.$/);
   assert.match(splitNote({ unsplit: "narrow" }, "", true), /Music\.AI may be able to\.$/);
-  assert.match(splitNote({}, "", true), /Upload it again/);
+  assert.match(splitNote({ outdated: true }, "", true), /^Update this song/);
   assert.equal(splitNote({ parts: sides }, "", true), "");
   assert.match(splitNote({ parts: sides }, "sides", true), /often in the middle/);
 });

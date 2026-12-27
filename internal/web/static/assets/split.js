@@ -24,7 +24,7 @@ export function splitNote(job, split, service) {
   if (split === "lead") return "Told apart by Music.AI. What doesn't fit either may be missing.";
   if (offered(job.parts ?? []).length > 1) return "";
   if (job.unsplit === "narrow") return `All of the guitar sounds from the same place in this recording, so it can't be split here.${service ? " Music.AI may be able to." : ""}`;
-  return "This song is from before guitars could be split. Upload it again to split them.";
+  return job.outdated ? "Update this song to split the guitar." : "This guitar track isn't split.";
 }
 
 export const dollars = (seconds, perMinute) => `$${Math.max(0.01, (seconds / 60) * perMinute).toFixed(2)}`;

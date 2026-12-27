@@ -111,6 +111,16 @@ CREATE TABLE IF NOT EXISTS leads (
 	remote TEXT NOT NULL DEFAULT ''
 ) STRICT, WITHOUT ROWID;
 
+-- Songs that a newer engine is to look at again. Those with the lowest turn go first.
+-- A song leaves this table once it is up to date.
+CREATE TABLE IF NOT EXISTS updates (
+	job_id   TEXT PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE,
+	state    TEXT NOT NULL CHECK (state IN ('queued', 'running', 'failed')),
+	error    TEXT NOT NULL DEFAULT '',
+	attempts INTEGER NOT NULL DEFAULT 0,
+	turn     INTEGER NOT NULL
+) STRICT, WITHOUT ROWID;
+
 -- Songs in the order in which their owner wants to play them. A song leaves its
 -- setlists when it is deleted.
 CREATE TABLE IF NOT EXISTS setlists (
