@@ -368,7 +368,7 @@ func TestPractice(t *testing.T) {
 	settings := func(change map[string]any) map[string]any {
 		player := map[string]any{
 			"tracks": []any{map[string]any{"name": "guitar", "mute": true, "solo": false, "volume": 0.5}}, "rate": 0.75, "semitones": -2, "cents": 20,
-			"loop": map[string]any{"start": 1, "end": 2.5}, "loopOn": true, "beats": 4, "bpm": 120, "tapped": nil, "metronome": true, "click": 0.7,
+			"loop": map[string]any{"start": 1, "end": 2.5}, "loopOn": true, "free": true, "loopStep": 3, "beats": 4, "bpm": 120, "tapped": nil, "metronome": true, "click": 0.7,
 			"trainer": map[string]any{"from": 0.7, "to": 1, "step": 0.05, "every": 2}, "instrument": "capo3",
 		}
 		maps.Copy(player, change)
@@ -384,7 +384,7 @@ func TestPractice(t *testing.T) {
 		t.Fatalf("sections: %d %v", status, reply)
 	}
 	view := get(alice, path)
-	if view.Practice == nil || view.Practice.Player.Rate != 0.75 || view.Practice.Player.Cents != 20 || !view.Practice.Player.Tracks[0].Mute || view.Practice.Player.Loop.End != 2.5 || view.Practice.Player.Instrument != "capo3" ||
+	if view.Practice == nil || view.Practice.Player.Rate != 0.75 || view.Practice.Player.Cents != 20 || !view.Practice.Player.Free || view.Practice.Player.LoopStep != 3 || !view.Practice.Player.Tracks[0].Mute || view.Practice.Player.Loop.End != 2.5 || view.Practice.Player.Instrument != "capo3" ||
 		len(view.Practice.Sections) != 1 || view.Practice.Sections[0] != (section{"Solo", 1, 2}) {
 		t.Errorf("got %+v", view.Practice)
 	}
@@ -403,6 +403,7 @@ func TestPractice(t *testing.T) {
 		"rate":            settings(map[string]any{"rate": 9}),
 		"semitones":       settings(map[string]any{"semitones": 13}),
 		"cents":           settings(map[string]any{"cents": 51}),
+		"loop step":       settings(map[string]any{"loopStep": 17}),
 		"half a cent":     settings(map[string]any{"cents": 0.5}),
 		"track":           settings(map[string]any{"tracks": []any{map[string]any{"name": "<script>", "volume": 1}}}),
 		"volume":          settings(map[string]any{"tracks": []any{map[string]any{"name": "bass", "volume": 2}}}),

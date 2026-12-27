@@ -10,6 +10,9 @@ test("clock", () => {
   assert.equal(m.clock(61.9), "1:01");
   assert.equal(m.clock(600), "10:00");
   assert.equal(m.clock(-3), "0:00");
+  assert.equal(m.fineClock(8.263), "0:08.3");
+  assert.equal(m.fineClock(59.97), "1:00.0");
+  assert.equal(m.fineClock(-0.01), "0:00.0");
 });
 
 test("position follows speed, loops and the end of the song", () => {

@@ -117,7 +117,7 @@ export function setlistBar(setlist, jobs, id) {
   const songs = setlist.songs.map((song) => jobs.find((job) => job.id === song)).filter(Boolean);
   const at = songs.findIndex((job) => job.id === id);
   if (at < 0) return null;
-  const link = (job, words) => job && h("a", { class: "button", href: `#/song/${job.id}/${setlist.id}`, title: job.title }, `${words}: `, h("span", { class: "short-title" }, job.title));
+  const link = (job, words, rel) => job && h("a", { class: "button", rel, href: `#/song/${job.id}/${setlist.id}`, title: job.title }, `${words}: `, h("span", { class: "short-title" }, job.title));
   return h("nav", { class: "set-bar", "aria-label": `Setlist ${setlist.name}` },
-    h("span", {}, `${at + 1} of ${songs.length}`), link(songs[at - 1], "Before"), link(songs[at + 1], "Next"));
+    h("span", {}, `${at + 1} of ${songs.length}`), link(songs[at - 1], "Before", "prev"), link(songs[at + 1], "Next", "next"));
 }

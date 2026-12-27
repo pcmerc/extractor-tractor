@@ -5,8 +5,10 @@ everything else, so that you can mute your own part and play along.
 
 - **Web application** with accounts and a practice player: mute, solo and volume
   for each track, 50 to 150% speed without changing pitch, key changes, named
-  sections to loop, a speed trainer, a metronome that follows the band, and
-  export of your own backing track.
+  sections to loop on the beat, a speed trainer, a metronome that follows the band,
+  and export of your own backing track.
+- **Hands-free**: a foot pedal plays, loops and changes songs while your hands stay
+  on your instrument.
 - **Key and chords**, found in the recording and shown while the song plays, also
   for a guitar with a capo or a trumpet. You can correct them by hand.
 - **Tuning:** says how far the recording is from concert pitch, and corrects it with
@@ -158,18 +160,35 @@ Then open <http://localhost:8080>.
 
 ### Practising
 
-- **Sections:** drag across the tracks to loop a part, then save the loop under
-  a name. A click on the name takes you back to it. The program also
-  [suggests sections](#suggested-sections).
+- **Loops:** drag across the tracks to loop a part. It starts and ends on a beat, so
+  that it repeats in time; turn off *On the beat* to choose any place. Drag an end to
+  change it, or use the buttons to move the loop or make it shorter or longer by as many
+  beats as you choose, for example the 4 of a bar. The program finds beats, but not where
+  a bar begins: if the loop starts on the wrong one, move it by 1 beat.
+- **Sections:** save a loop under a name. A click on the name takes you back to it. The
+  program also [suggests sections](#suggested-sections).
 - **Speed trainer:** plays the loop slowly and speeds it up by itself, for
   example from 70 to 100%, 5% faster after every second time.
 - **Metronome:** clicks on the beats that were found in the recording, so it
   stays with a band that speeds up or slows down. If it clicks between the beats
   or at another tempo than you would, tap along with the song: press T on every
   beat, a few times.
+- **Foot pedal:** see [below](#hands-free).
 - **On all your devices:** sections, volumes, speed and the other settings of
   your own songs are stored with the song on the server. For songs that someone
   shared with you, they stay in your browser until you sign out.
+
+### Hands-free
+
+Page turners and other pedals that connect by Bluetooth or USB as a keyboard work in the
+player. Choose *Foot pedal…*, then what you want to do, and press the pedal: play or pause,
+go back to the start, mark a loop, go to the next section, change the speed, record, or
+open the next song of a setlist. To mark a loop with one pedal, press it where the loop
+starts, where it ends, and once more to turn it off. The choice is kept on each device.
+Pedals that only send MIDI don't work.
+
+While you play, and for five minutes after, the screen stays on. Browsers allow that only
+over https or on the same machine, and may refuse it when the battery is low.
 
 ### Songs from older versions
 
@@ -350,11 +369,52 @@ limits, such as upload size and songs per day, are options of `serve`; see
 
 **Accounts:** the admin page, or `extractor-tractor user` on the server, which lists,
 blocks and deletes accounts and helps people who can't sign in. **Updates:** `docker compose pull`, then
-`docker compose up -d`. **Backups:** the volume `extractor-tractor_data` holds
-accounts and songs. Keep the file `secrets.key` in it private: without it, nobody can sign
-in with an authenticator app. **Disk space:** a song takes roughly 30 to 60 MB per minute. Kept
+`docker compose up -d`. **Backups:** see [below](#backup-and-restore). **Disk space:** a song takes roughly 30 to 60 MB per minute. Kept
 songs stay, so plan for up to `MAX_KEPT` songs per user. Uploads are refused when
 less than 5 GB is left.
+
+### Backup and restore
+
+This saves all accounts and songs in one file. The site can go on running:
+
+```bash
+(umask 077; docker compose exec -T web extractor-tractor backup - > backup.tar)
+```
+
+See whether the file is complete:
+
+```bash
+docker compose exec -T web extractor-tractor restore -check - < backup.tar
+```
+
+**Keep the file private.** It holds everybody's songs and addresses, and the keys that
+protect the second step of signing in. Encrypt it before you store it with somebody else,
+for example with [age](https://age-encryption.org) or `gpg`. Copy it to another machine:
+a backup on the same disk doesn't help when the disk breaks. Your settings aren't in it,
+so keep `.env` and the folder `secrets` too, also in private. The engine needs no backup.
+
+To put it back, on this server or on a new one, stop the site first:
+
+```bash
+docker compose stop web
+```
+
+```bash
+docker compose run --rm --no-deps -T web restore -replace - < backup.tar
+```
+
+```bash
+docker compose up -d
+```
+
+The file is checked before anything changes. What was there before is moved to a folder
+`before-restore-…` in the volume `extractor-tractor_data`, and not deleted, so there has to
+be room for both. After a restore, everything is as it was at the time of the backup: old
+passwords count again, and songs, accounts and links that were deleted since are back.
+Everybody has to sign in again. Songs that nobody kept and whose time is up by now are
+deleted as usual.
+
+Without Docker, it is `extractor-tractor backup FILE` and `extractor-tractor restore FILE`.
 
 ### Signing in
 
@@ -477,6 +537,7 @@ python -m pytest worker
 | `internal/coach` | practice coach |
 | `internal/musicai` | lead and rhythm guitar from Music.AI |
 | `internal/auth`, `internal/mail` | passwords, codes and passkeys; messages to users |
+| `internal/backup` | saves the site in one file, and puts it back |
 | `internal/music` | names of keys, chords and sections |
 | `worker` | the Python part that runs the model |
 
