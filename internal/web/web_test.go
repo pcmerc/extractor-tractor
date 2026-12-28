@@ -915,23 +915,39 @@ func TestCleanTitle(t *testing.T) {
 func TestRequestsAreLimited(t *testing.T) {
 	a := start(t, enginetest.New(t, enginetest.Works), nil)
 	c := a.client()
-	last := func(path string, times int) (status int) {
+	began := time.Now()
+	// send returns how many of the requests were let through.
+	send := func(path string, times int) (passed int) {
 		for range times {
-			status, _, _ = c.send("GET", path, nil, nil)
+			switch status, _, _ := c.send("GET", path, nil, nil); status {
+			case http.StatusOK:
+				passed++
+			case http.StatusTooManyRequests:
+			default:
+				t.Fatalf("%s: got %d", path, status)
+			}
 		}
-		return status
+		return passed
 	}
+	// Requests are let through again bit by bit, also while the test runs. So any single
+	// one can pass, but not more of them than this.
+	most := func(l *limiter) int { return l.burst + int(time.Since(began)/l.every) + 1 }
+
 	// A band that opens the page at once, behind one address.
-	if status := last("/assets/app.js", 300); status != http.StatusOK {
-		t.Errorf("files: got %d", status)
+	files := send("/assets/app.js", 300)
+	if files != 300 {
+		t.Errorf("files: %d of 300 passed", files)
 	}
-	if status := last("/api/session", 1); status != http.StatusOK {
-		t.Errorf("after many files: got %d", status)
+	others := send("/api/session", 1)
+	if others != 1 {
+		t.Error("after many files, nothing else passed")
 	}
-	if status := last("/api/session", 200); status != http.StatusTooManyRequests {
-		t.Errorf("many requests: got %d", status)
+	others += send("/api/session", 200)
+	if limit := most(a.server.perIP); others < a.server.perIP.burst || others > limit || others == 201 {
+		t.Errorf("%d of 201 requests passed, want at most %d", others, limit)
 	}
-	if status := last("/assets/app.js", 1200); status != http.StatusTooManyRequests {
-		t.Errorf("too many files: got %d", status)
+	files += send("/assets/app.js", 1200)
+	if limit := most(a.server.files); files < a.server.files.burst || files > limit || files == 1500 {
+		t.Errorf("%d of 1500 files passed, want at most %d", files, limit)
 	}
 }
