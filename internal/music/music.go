@@ -119,9 +119,19 @@ func (i Instrument) String() string {
 	return "any instrument that reads what it sounds"
 }
 
+// Song is what is known about the harmony of a song.
+type Song struct {
+	Key      Key
+	Chords   []Chord
+	Sections []Section // if any were found
+	Beats    []float64 // the times of all beats
+	Bars     *Bars     // nil when unknown
+}
+
 // Sheet lists the chords of a song with their times, section by section if there
-// are any, as plain text.
-func Sheet(key Key, chords []Chord, sections []Section, instrument Instrument) string {
+// are any, and then bar by bar if it is known where those are, as plain text.
+func (s Song) Sheet(instrument Instrument) string {
+	key, chords, sections := s.Key, s.Chords, s.Sections
 	written := instrument.Written()
 	shown := key.Up(written)
 	var b strings.Builder
@@ -144,6 +154,7 @@ func Sheet(key Key, chords []Chord, sections []Section, instrument Instrument) s
 		}
 		fmt.Fprintf(&b, "%3d:%04.1f  %s\n", int(chord.Start)/60, chord.Start-float64(int(chord.Start)/60*60), shown.Name(chord.Up(written)))
 	}
+	b.WriteString(s.chart(shown, written))
 	return b.String()
 }
 

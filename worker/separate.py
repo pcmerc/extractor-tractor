@@ -39,6 +39,7 @@ import numpy as np
 sys.path.append(str(Path(__file__).resolve().parent))
 
 import analyze  # noqa: E402
+import bars  # noqa: E402
 import guitars  # noqa: E402
 import sections  # noqa: E402
 
@@ -70,6 +71,7 @@ class Job:
     sources: list[str]
     device: str
     shifts: int
+    bars: dict[str, str] | None  # the weights for finding bars, if they are there
 
     @classmethod
     def parse(cls, line: str) -> Job:
@@ -82,6 +84,7 @@ class Job:
             sources=raw["sources"],
             device=raw.get("device", "auto"),
             shifts=int(raw.get("shifts", 1)),
+            bars=raw.get("bars"),
         )
         if not job.weights:
             raise JobError("bad_job", "no weights given")
@@ -100,6 +103,7 @@ class Update:
 
     tracks: dict[str, Path]
     out: Path
+    bars: dict[str, str] | None
 
     @classmethod
     def parse(cls, line: str) -> Update | None:
@@ -108,7 +112,7 @@ class Update:
             return None
         if not raw["tracks"] or not all(SOURCE_NAME.match(name) for name in raw["tracks"]):
             raise JobError("bad_job", "bad source name")
-        return cls({name: Path(path) for name, path in raw["tracks"].items()}, Path(raw["out"]))
+        return cls({name: Path(path) for name, path in raw["tracks"].items()}, Path(raw["out"]), raw.get("bars"))
 
 
 def emit(kind: str, **fields: Any) -> None:
@@ -326,7 +330,7 @@ def separate(job: Job) -> None:
         write(track, job.out / f"{name}.f32")
     loudness = Loudness(mix_rms * gain)
     pieces = write_parts(parts, gain, loudness, job.out)
-    emit("result", gain=round(gain, 6), parts=pieces, unsplit=unsplit, **describe(tracks, mix.mean(0).numpy(), loudness))
+    emit("result", gain=round(gain, 6), parts=pieces, unsplit=unsplit, **describe(tracks, mix.mean(0).numpy(), loudness, job.bars))
 
 
 def update(job: Update) -> None:
@@ -352,7 +356,7 @@ def update(job: Update) -> None:
     gain = min(1.0, CEILING / peak) if peak > 1 else 1.0
     loudness = Loudness(mix_rms)
     pieces = write_parts(parts, gain, loudness, job.out)
-    emit("result", parts=pieces, unsplit=unsplit, **describe(tracks, mix.mean(0), loudness))
+    emit("result", parts=pieces, unsplit=unsplit, **describe(tracks, mix.mean(0), loudness, job.bars))
 
 
 def root_mean_square(audio: np.ndarray) -> float:
@@ -383,7 +387,9 @@ def write_parts(parts: dict[str, np.ndarray], gain: float, loudness: Loudness, o
     return written
 
 
-def describe(tracks: dict[str, np.ndarray], mix: np.ndarray, loudness: Loudness) -> dict[str, Any]:
+def describe(
+    tracks: dict[str, np.ndarray], mix: np.ndarray, loudness: Loudness, weights: dict[str, str] | None
+) -> dict[str, Any]:
     """Say all that can be told about a song from its stems and its mono mix."""
     levels = {name: loudness(track) for name, track in tracks.items()}
     rhythm = None
@@ -398,6 +404,7 @@ def describe(tracks: dict[str, np.ndarray], mix: np.ndarray, loudness: Loudness)
     if rhythm is None:
         rhythm = analyze.find_beats(mix, SAMPLE_RATE)
     bpm, beats = rhythm or (None, [])
+    beats, bars_found = find_bars(mix, beats, weights)
     # Songs with nothing but drums or voices have no chords. What leaks from them
     # into the other tracks added up to -17 dB and less when measured.
     notes = None
@@ -410,11 +417,26 @@ def describe(tracks: dict[str, np.ndarray], mix: np.ndarray, loudness: Loudness)
         "bpm": bpm,
         "first_beat": beats[0] if beats else None,
         "beats": beats,
+        "bars": bars_found,
         "key": key,
         "chords": chords,
         "sections": sections.find_sections(mono, notes, SAMPLE_RATE, beats),
         "tuning": notes and notes.tuning,
     }
+
+
+def find_bars(mix: np.ndarray, beats: list[float], weights: dict[str, str] | None) -> tuple[list[float], dict[str, Any] | None]:
+    """Find the bars, unless that is impossible. It is no reason to give up on a song.
+    What is returned first are the beats, which may have moved."""
+    if not weights or not beats:
+        return beats, None
+    path = Path(weights["path"])
+    try:
+        verify(path, weights["sha256"])
+        return bars.find_bars(mix, SAMPLE_RATE, beats, path)
+    except Exception:
+        traceback.print_exc()
+        return beats, None
 
 
 def guitar_parts(tracks: dict[str, np.ndarray], mix_rms: float) -> tuple[dict[str, np.ndarray], str]:

@@ -16,8 +16,9 @@ import (
 )
 
 func cmdUpdate(ctx context.Context, args []string) error {
-	flags := newFlags("update", "[options] FOLDER...", "Add what newer versions find out to folders that an older \"separate\" created: the chords, the suggested\n"+
-		"sections, the tuning and the guitar track in two parts. The tracks themselves stay as they are.")
+	flags := newFlags("update", "[options] FOLDER...", "Add what newer versions find out to folders that an older \"separate\" created: the chords and\n"+
+		"where bars begin, the suggested sections, the tuning and the guitar track in two parts. The tracks themselves\n"+
+		"stay as they are.")
 	chordsFor := flags.String("chords-for", "", "write the chords for a guitar with a capo (capo1 to capo11) or an instrument in B♭, E♭ or F (bb, eb, f)")
 	force := flags.Bool("force", false, "replace the list of chords and the parts of the guitar track if they exist")
 	maxLength := flags.Duration("max-length", 30*time.Minute, "refuse longer recordings")

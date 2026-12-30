@@ -80,7 +80,7 @@ func TestSeparate(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if result.BPM != 120 || result.FirstBeat != 0.25 || len(result.Beats) != 6 || result.Key == nil || len(result.Chords) != 2 || len(result.Stems) != 6 || len(result.Parts) != 2 || result.Seconds < 2.9 {
+			if result.BPM != 120 || result.FirstBeat != 0.25 || len(result.Beats) != 6 || result.Bars == nil || result.Bars.Beats != 4 || result.Key == nil || len(result.Chords) != 2 || len(result.Stems) != 6 || len(result.Parts) != 2 || result.Seconds < 2.9 {
 				t.Errorf("unexpected result %+v", result)
 			}
 			entries, _ := os.ReadDir(req.OutDir)
@@ -96,6 +96,25 @@ func TestSeparate(t *testing.T) {
 				t.Errorf("too little progress: %v", stages)
 			}
 		})
+	}
+}
+
+// Installations from before there were bars still separate songs.
+func TestWithoutBars(t *testing.T) {
+	local := enginetest.New(t, enginetest.Works)
+	if local.LacksBars() {
+		t.Error("a complete engine says that it lacks bars")
+	}
+	if err := os.Remove(filepath.Join(local.ModelDir, catalog.Bars.Files[0].Name)); err != nil {
+		t.Fatal(err)
+	}
+	if !local.LacksBars() || local.Check(t.Context()) != nil {
+		t.Error("an engine that only lacks bars should say so, and work")
+	}
+	req := request(t, enginetest.Song(t, "mp3"))
+	result, err := local.Separate(t.Context(), req, func(engine.Progress) {})
+	if err != nil || result.Bars != nil || len(result.Beats) == 0 || result.Analysis >= engine.Analysis {
+		t.Errorf("got %+v, %v", result, err)
 	}
 }
 

@@ -99,7 +99,9 @@ type Song struct {
 	// Corrected means that the player changed the key or some chords by hand.
 	Corrected bool
 	Sections  []music.Section
-	Tuning    *int // cents from A = 440 Hz, nil when unknown
+	Beats     []float64
+	Bars      *music.Bars // nil when unknown
+	Tuning    *int        // cents from A = 440 Hz, nil when unknown
 }
 
 // Stem is one separated instrument and how present it is.
@@ -165,13 +167,14 @@ Help the player learn and practise their part of the song described below. Give 
 - showing the guitar track as two, if it is listed that way below: guitar-middle and guitar-sides are what sounds in the middle, often the lead, and at the sides, often the rhythm; guitar-lead and guitar-rhythm were told apart by an AI
 - speed from 50% to 150%, without changing pitch
 - key change of up to 12 semitones either way, and a correction of the recording's tuning of up to 50 cents
-- looping a section between two points, and saving it under a name; the estimated sections can be looped with one click
+- looping a section between two points, on whole beats or bars, and saving it under a name; the estimated sections can be looped with one click
 - a speed trainer, which starts the loop slowly and speeds it up after every few repeats
 - a count-in and a metronome that follow the song's beats
-- the chords passing by, which the player can correct by hand, like the key, and can have written for a guitar with a capo or for an instrument in B♭, E♭ or F
+- the chords passing by, which the player can correct by hand, like the key, and can have written for a guitar with a capo or for an instrument in B♭, E♭ or F; also as a chord chart by bars to print, with diagrams for guitar, ukulele or piano, and as a stage mode with large chords
+- pressing "Beat 1" on the first beat of a bar, if the bars are counted wrongly
 - exporting the current mix as a backing track
 
-You cannot hear the recording and you know only the facts below. A program estimated the tempo, key, chords and sections from the recording. The tempo may be half or double the real one, the key may be a related one, some chords will be wrong or missing, and a section may have the wrong name or start a little early or late, so when you build on them, tell the player to check them by ear, and believe the player if they hear something else. Do not state tabs or lyrics as fact unless the player told you, nor chords or sections that are not listed below; if you know a famous song by that title you may offer what you remember, marked as something to check by ear. Do not reproduce lyrics or full transcriptions.
+You cannot hear the recording and you know only the facts below. A program estimated the tempo, bars, key, chords and sections from the recording. The tempo may be half or double the real one, the bars may start on another beat, the key may be a related one, some chords will be wrong or missing, and a section may have the wrong name or start a little early or late, so when you build on them, tell the player to check them by ear, and believe the player if they hear something else. Do not state tabs or lyrics as fact unless the player told you, nor chords or sections that are not listed below; if you know a famous song by that title you may offer what you remember, marked as something to check by ear. Do not reproduce lyrics or full transcriptions.
 
 Keep answers short, usually under 150 words. Write plain text without Markdown headings, tables or links. For steps, use short numbered lines.`
 
@@ -188,6 +191,9 @@ func system(song Song, practice Practice) string {
 		fmt.Fprintf(&b, "- Estimated tempo: %.0f BPM\n", song.BPM)
 	} else {
 		b.WriteString("- Estimated tempo: unknown\n")
+	}
+	if bars := song.Bars; bars != nil && bars.Valid(len(song.Beats)) {
+		fmt.Fprintf(&b, "- Estimated bars: %d beats in most of them, and bar 1 starts at %s\n", bars.Beats, clock(song.Beats[bars.Starts[0]]))
 	}
 	if song.Tuning != nil {
 		fmt.Fprintf(&b, "- Tuning of the recording: %+d cents from A = 440 Hz\n", *song.Tuning)

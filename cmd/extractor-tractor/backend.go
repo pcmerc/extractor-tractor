@@ -4,6 +4,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"log/slog"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -39,6 +40,14 @@ func (o *localOptions) open() (*engine.Local, error) {
 	})
 }
 
+// warnWithoutBars tells people who installed the engine with an older version what they
+// are missing.
+func warnWithoutBars(local *engine.Local) {
+	if local.LacksBars() {
+		slog.Warn("songs will come without bars, because their model isn't here yet; the setup command downloads it")
+	}
+}
+
 // backendOptions choose between a local and a remote engine.
 type backendOptions struct {
 	localOptions
@@ -60,6 +69,7 @@ func (o *backendOptions) open() (engine.Backend, func(), error) {
 		if err != nil {
 			return nil, nil, err
 		}
+		warnWithoutBars(local)
 		return local, func() { local.Close() }, nil
 	}
 	if o.tokenFile == "" {

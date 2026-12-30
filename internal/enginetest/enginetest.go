@@ -59,6 +59,7 @@ func fake(mode string, args []string) int {
 		Mix, Out, Device string
 		Sources          []string
 		Tracks           map[string]string
+		Bars             *struct{ Path, SHA256 string }
 	}
 	line, _ := bufio.NewReader(os.Stdin).ReadBytes('\n')
 	if json.Unmarshal(line, &job) != nil {
@@ -122,8 +123,12 @@ func fake(mode string, args []string) int {
 			}
 		}
 	}
+	var bars *music.Bars
+	if job.Bars != nil {
+		bars = &music.Bars{Beats: 4, Starts: []int{1, 5}}
+	}
 	json.NewEncoder(os.Stdout).Encode(map[string]any{
-		"type": "result", "stems": stems, "parts": parts, "unsplit": unsplit, "bpm": 120, "first_beat": 0.25, "beats": []float64{0.25, 0.75, 1.25, 1.75, 2.25, 2.75},
+		"type": "result", "bars": bars, "stems": stems, "parts": parts, "unsplit": unsplit, "bpm": 120, "first_beat": 0.25, "beats": []float64{0.25, 0.75, 1.25, 1.75, 2.25, 2.75},
 		"key": music.Key{Root: 9, Minor: true}, "chords": []music.Chord{{Start: 0, Root: 9, Kind: music.Min}, {Start: 1.25, Root: 5, Kind: music.Maj}},
 		"sections": []music.Section{{Start: 0, Kind: music.Intro}, {Start: 1, Kind: music.Verse}}, "tuning": -20,
 	})
@@ -153,7 +158,7 @@ func New(t *testing.T, mode string) *engine.Local {
 	if err := os.WriteFile(python, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	for _, model := range catalog.Models {
+	for _, model := range append(slices.Clone(catalog.Models), catalog.Bars) {
 		for _, file := range model.Files {
 			os.WriteFile(filepath.Join(dir, file.Name), nil, 0o600)
 		}

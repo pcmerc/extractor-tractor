@@ -21,7 +21,7 @@ func TestValidate(t *testing.T) {
 		return r
 	}
 	for name, change := range map[string]func(*Result){
-		"complete":           func(r *Result) { r.Tuning = new(-50) },
+		"complete":           func(r *Result) { r.Tuning, r.Bars = new(-50), &music.Bars{Beats: 2, Starts: []int{0, 2}} },
 		"from an old engine": func(r *Result) { r.Beats, r.Key, r.Chords, r.Sections = nil, nil, nil, nil },
 	} {
 		if err := result(change).validate(model); err != nil {
@@ -35,6 +35,9 @@ func TestValidate(t *testing.T) {
 		"length":             func(r *Result) { r.Seconds = math.Inf(1) },
 		"beats out of order": func(r *Result) { r.Beats[2] = 0.5 },
 		"beat before start":  func(r *Result) { r.Beats[0] = -0.1 },
+		"bar after the end":  func(r *Result) { r.Bars = &music.Bars{Beats: 2, Starts: []int{0, 3}} },
+		"no beats in a bar":  func(r *Result) { r.Bars = &music.Bars{Starts: []int{0}} },
+		"bars without beats": func(r *Result) { r.Beats, r.Bars = nil, &music.Bars{Beats: 4, Starts: []int{0}} },
 		"key":                func(r *Result) { r.Key.Root = 12 },
 		"root":               func(r *Result) { r.Chords[0].Root = -1 },
 		"kind":               func(r *Result) { r.Chords[0].Kind = "<script>" },

@@ -12,6 +12,8 @@ export const actions = {
   later: "Next section",
   slower: "Slower by 5%",
   faster: "Faster by 5%",
+  one: "Beat 1 is now",
+  stage: "Stage mode on or off",
   record: "Record or stop",
   previous: "Song before in the setlist",
   next: "Next song in the setlist",

@@ -9,6 +9,7 @@ const SECOND = 5; // rem
 // was clicked.
 export function chordStrip(job, pick) {
   const line = h("div", { class: "line" });
+  const marks = h("div", { class: "marks", "aria-hidden": "true" });
   let boxes = [];
   let semitones = 0;
   let grid = [];
@@ -47,7 +48,7 @@ export function chordStrip(job, pick) {
       element.style.width = `${(end - chord.start) * SECOND}rem`;
       return { chord, end, element };
     });
-    line.replaceChildren(...boxes.map((box) => box.element));
+    line.replaceChildren(...boxes.map((box) => box.element), marks);
     current = -1;
     drawNames();
     drawBeats();
@@ -61,6 +62,12 @@ export function chordStrip(job, pick) {
     update, // after job.key or job.chords changed
     transpose: (by) => ((semitones = by), drawNames()),
     beats: (beats) => ((grid = beats), drawBeats()),
+    // Numbers the bars, given the times at which they start.
+    bars: (times) => marks.replaceChildren(...times.map((time, i) => {
+      const mark = h("small", {}, String(i + 1));
+      mark.style.left = `${time * SECOND}rem`;
+      return mark;
+    })),
     loop: (span) => ((loop = span), drawLoop()),
     pick: (index) => ((picked = index), drawPicked()),
     draw(position) {

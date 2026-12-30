@@ -7,6 +7,8 @@ const stems = [{ name: "vocals" }, { name: "guitar" }];
 test("says what an update adds", () => {
   assert.deepEqual(additions({ stems }), ["chords", "suggested sections", "the tuning", "the guitar in two parts"]);
   assert.deepEqual(additions({ stems, key: {}, suggested: [{}], unsplit: "narrow" }), ["the tuning"]);
+  assert.deepEqual(additions({ stems, key: {}, beats: [1, 2], suggested: [{}], unsplit: "narrow", tuning: 0 }), ["bars for a chord chart"]);
+  assert.deepEqual(additions({ stems, key: {}, beats: [1, 2], bars: {}, suggested: [{}], unsplit: "narrow", tuning: 0 }), []);
   assert.deepEqual(additions({ stems: stems.slice(0, 1), key: {}, suggested: [{}], tuning: 0 }), []);
 });
 

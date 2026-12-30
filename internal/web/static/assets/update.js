@@ -6,6 +6,7 @@ export function additions(job) {
   const guitar = job.stems.some((stem) => stem.name === "guitar") && !job.parts?.length && !job.unsplit;
   return [
     !job.key && "chords",
+    !job.bars && Boolean(job.beats?.length) && "bars for a chord chart",
     !job.suggested?.length && "suggested sections",
     job.tuning === undefined && "the tuning",
     guitar && "the guitar in two parts",

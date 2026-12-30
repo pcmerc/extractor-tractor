@@ -120,6 +120,39 @@ func (l *Local) has(model catalog.Model) bool {
 	return true
 }
 
+// weights is how the script is told about a file with weights.
+type weights struct {
+	Path   string `json:"path"`
+	SHA256 string `json:"sha256"`
+}
+
+func (l *Local) weights(file catalog.File) weights {
+	return weights{filepath.Join(l.ModelDir, file.Name), file.SHA256}
+}
+
+// bars are the weights for finding out where bars begin, or nil if they are missing.
+// Songs then come without bars.
+func (l *Local) bars() *weights {
+	if !l.has(catalog.Bars) {
+		return nil
+	}
+	file := l.weights(catalog.Bars.Files[0])
+	return &file
+}
+
+// analysis is the version of what this engine finds out. Without the model for bars it
+// is the one from before there were bars, so that songs can still get them later.
+func (l *Local) analysis() int {
+	if l.bars() == nil {
+		return Analysis - 1
+	}
+	return Analysis
+}
+
+// LacksBars reports whether songs will come without bars, because setup was last run
+// for a version that didn't look for them.
+func (l *Local) LacksBars() bool { return l.Check(context.Background()) == nil && l.bars() == nil }
+
 // Separate implements Backend.
 func (l *Local) Separate(ctx context.Context, req Request, progress func(Progress)) (Result, error) {
 	if !l.has(req.Model) {
@@ -326,10 +359,6 @@ func (l *Local) findDevice(ctx context.Context, wanted string) (device string, p
 
 // runModel also reports whether it got as far as trying a GPU.
 func (l *Local) runModel(ctx context.Context, model catalog.Model, device, mix, out string, duration time.Duration, progress func(Progress)) (_ Result, triedGPU bool, _ error) {
-	type weights struct {
-		Path   string `json:"path"`
-		SHA256 string `json:"sha256"`
-	}
 	job := struct {
 		Mix     string      `json:"mix"`
 		Out     string      `json:"out"`
@@ -338,9 +367,10 @@ func (l *Local) runModel(ctx context.Context, model catalog.Model, device, mix, 
 		Sources []string    `json:"sources"`
 		Device  string      `json:"device"`
 		Shifts  int         `json:"shifts"`
-	}{Mix: mix, Out: out, Blend: model.Blend, Sources: model.Stems, Device: device, Shifts: 1}
+		Bars    *weights    `json:"bars"`
+	}{Mix: mix, Out: out, Blend: model.Blend, Sources: model.Stems, Device: device, Shifts: 1, Bars: l.bars()}
 	for _, file := range model.Files {
-		job.Weights = append(job.Weights, weights{filepath.Join(l.ModelDir, file.Name), file.SHA256})
+		job.Weights = append(job.Weights, l.weights(file))
 	}
 	// Generous: a slow CPU with the best model needs several times real time.
 	return l.runScript(ctx, job, model, out, 10*time.Minute+40*duration, progress)
@@ -388,6 +418,7 @@ func (l *Local) runScript(ctx context.Context, job any, model catalog.Model, out
 			BPM       *float64        `json:"bpm"`
 			FirstBeat *float64        `json:"first_beat"`
 			Beats     []float64       `json:"beats"`
+			Bars      *music.Bars     `json:"bars"`
 			Key       *music.Key      `json:"key"`
 			Chords    []music.Chord   `json:"chords"`
 			Sections  []music.Section `json:"sections"`
@@ -414,9 +445,9 @@ func (l *Local) runScript(ctx context.Context, job any, model catalog.Model, out
 				code = CodeNotReady
 			}
 		case "result":
-			result = &Result{Analysis: Analysis, Stems: message.Stems, Key: message.Key, Chords: message.Chords, Sections: message.Sections, Parts: message.Parts, Unsplit: message.Unsplit, Tuning: message.Tuning}
+			result = &Result{Analysis: l.analysis(), Stems: message.Stems, Key: message.Key, Chords: message.Chords, Sections: message.Sections, Parts: message.Parts, Unsplit: message.Unsplit, Tuning: message.Tuning}
 			if message.BPM != nil && message.FirstBeat != nil {
-				result.BPM, result.FirstBeat, result.Beats = *message.BPM, *message.FirstBeat, message.Beats
+				result.BPM, result.FirstBeat, result.Beats, result.Bars = *message.BPM, *message.FirstBeat, message.Beats, message.Bars
 			}
 		}
 	}

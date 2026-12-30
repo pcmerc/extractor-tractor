@@ -29,7 +29,7 @@ func TestSheet(t *testing.T) {
 		"":      "Key: A minor\nKey and chords are estimates. Check them by ear.\n\n  0:00.0  Am\n  0:07.2  F\n  2:05.5  –\n",
 		"capo5": "Key: E minor\nWritten for a guitar with a capo on fret 5. The song sounds in A minor.\nKey and chords are estimates. Check them by ear.\n\n  0:00.0  Em\n  0:07.2  C\n  2:05.5  –\n",
 	} {
-		if got := Sheet(Key{9, true}, chords, nil, instrument); got != want {
+		if got := (Song{Key: Key{9, true}, Chords: chords}).Sheet(instrument); got != want {
 			t.Errorf("%s: got %q, want %q", instrument, got, want)
 		}
 	}
@@ -40,7 +40,7 @@ func TestSheetWithSections(t *testing.T) {
 	// The verse starts with the F, the choruses in the middle of the C.
 	sections := []Section{{0, Intro}, {7.5, Verse}, {24, Chorus}, {30, Chorus}}
 	want := "Key: A minor\nKey, chords and sections are estimates. Check them by ear.\n\nIntro\n  0:00.0  Am\n\nVerse\n  0:07.2  F\n  0:20.0  C\n\nChorus a\n  0:24.0  C\n\nChorus b\n  0:30.0  C\n"
-	if got := Sheet(Key{9, true}, chords, sections, ""); got != want {
+	if got := (Song{Key: Key{9, true}, Chords: chords, Sections: sections}).Sheet(""); got != want {
 		t.Errorf("got %q, want %q", got, want)
 	}
 }
