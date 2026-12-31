@@ -44,6 +44,7 @@ type jobView struct {
 	Stage     string        `json:"stage,omitempty"`
 	Fraction  float64       `json:"fraction"`
 	Ahead     int           `json:"ahead"`
+	Away      bool          `json:"away,omitempty"` // waits because the engine can't be used
 	Created   time.Time     `json:"created"`
 	Expires   time.Time     `json:"expires,omitzero"` // not for kept songs
 	Kept      bool          `json:"kept"`
@@ -104,7 +105,7 @@ func (s *Server) view(r *http.Request, job store.Job) (jobView, error) {
 		if err != nil {
 			return view, err
 		}
-		view.Ahead = ahead
+		view.Ahead, view.Away = ahead, s.away.Load()
 	}
 	return view, nil
 }

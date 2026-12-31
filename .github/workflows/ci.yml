@@ -73,7 +73,13 @@ jobs:
           docker compose -f compose.yaml -f compose.gpu.yaml -f compose.coach.yaml -f compose.mail.yaml config --quiet
           for gpu in amd intel; do
             RENDER_GROUP=992 docker compose -f compose.yaml -f "compose.$gpu.yaml" config --quiet
+            RENDER_GROUP=992 docker compose -f compose.engine.yaml -f "compose.$gpu.yaml" config --quiet
           done
+          docker compose -f compose.engine.yaml -f compose.gpu.yaml config --quiet
+          split=(docker compose -f compose.yaml -f compose.remote.yaml -f compose.coach.yaml -f compose.mail.yaml config)
+          if "${split[@]}" --quiet; then echo "It doesn't ask for the engine's address"; exit 1; fi
+          export ENGINE_URL=http://100.64.0.7:9443 ENGINE_INSECURE=true
+          [[ $("${split[@]}" --services | sort | xargs) == "proxy web" ]]
 
   web-image:
     runs-on: ubuntu-24.04

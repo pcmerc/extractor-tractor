@@ -4,6 +4,7 @@
 package web
 
 import (
+	"cmp"
 	"context"
 	"crypto/cipher"
 	"embed"
@@ -18,6 +19,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/pcmerc/extractor-tractor/internal/auth"
@@ -62,6 +64,7 @@ type Config struct {
 	CoachDaily     int             // questions per user and day
 	MusicAI        *musicai.Client // nil if users can't use it
 	Mail           Mailer          // nil if this server can't send any
+	retry          time.Duration   // how long to leave an engine alone that isn't ready; for tests
 }
 
 // Server is the web application.
@@ -86,6 +89,8 @@ type Server struct {
 	seal                                                cipher.AEAD                // for cookies; nil without Music.AI
 	secrets                                             cipher.AEAD                // for what is in the database
 	site                                                *auth.Site                 // for passkeys; nil if they can't be used
+
+	away atomic.Bool // the engine can't be used right now, so songs wait
 
 	mu       sync.Mutex
 	running  map[activity]context.CancelFunc
@@ -426,13 +431,15 @@ func (s *Server) work(ctx context.Context) {
 				slog.Error("engine is not ready; jobs will wait", "error", err)
 			}
 			ready = false
-			pause(ctx)
+			s.away.Store(true)
+			s.pause(ctx)
 			continue
 		}
 		if !ready {
 			slog.Info("engine is ready again")
 			ready = true
 		}
+		s.away.Store(false)
 		// Take turns, so that neither new songs nor updates keep the others waiting.
 		next, other := s.nextJob, s.nextUpdate
 		if updatesFirst {
@@ -481,10 +488,10 @@ func (s *Server) nextUpdate(ctx context.Context) error {
 }
 
 // pause waits before something is tried again.
-func pause(ctx context.Context) {
+func (s *Server) pause(ctx context.Context) {
 	select {
 	case <-ctx.Done():
-	case <-time.After(10 * time.Second):
+	case <-time.After(cmp.Or(s.config.retry, 10*time.Second)):
 	}
 }
 
@@ -505,11 +512,11 @@ func (s *Server) process(parent context.Context, job store.Job) {
 		}
 	}
 	// An engine that is down or full says nothing about the song: try again.
-	if code == engine.CodeUnreachable || code == engine.CodeBusy {
+	if engine.Passing(code) {
 		if err := s.store.Requeue(parent, job.ID); err != nil {
 			slog.Error("requeue job", "job", job.ID, "error", err)
 		}
-		pause(parent)
+		s.pause(parent)
 		return
 	}
 	switch err := s.store.FinishJob(parent, job.ID, result, code); {

@@ -1,0 +1,29 @@
+# Runs the website without an engine of its own, on a server without a GPU. The engine
+# is on another machine, with compose.engine.yaml. The README has the steps.
+# In .env: COMPOSE_FILE=compose.yaml:compose.remote.yaml
+#
+# Needs Docker Compose 2.24.4 or newer.
+x-needed:
+  - ${ENGINE_URL:?Set ENGINE_URL in .env to the address of the engine, such as http://100.64.0.7:9443}
+  - ${ENGINE_INSECURE:?Set ENGINE_INSECURE in .env to true if a VPN encrypts the way to the engine, or to false for an https address}
+
+services:
+  engine: !reset null
+
+  web:
+    depends_on: !reset []
+    networks: !override [edge]
+    volumes: !override ["data:/data"]
+    secrets:
+      - { source: engine-token, target: /token/engine }
+
+networks:
+  engine: !reset null
+
+volumes:
+  token: !reset null
+  work: !reset null
+
+secrets:
+  engine-token:
+    file: ${ENGINE_TOKEN_FILE:-./secrets/engine-token}

@@ -19,6 +19,7 @@ const stages = {
 function status(job) {
   switch (job.state) {
     case "queued":
+      if (job.away) return "Starts when the engine is available again";
       return job.ahead ? `Waiting, ${job.ahead} ahead` : "Up next";
     case "running":
       return `${stages[job.stage] ?? "Starting"}${job.stage === "separating" ? ` ${Math.round(job.fraction * 100)}%` : "…"}`;

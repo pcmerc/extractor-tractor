@@ -1,0 +1,54 @@
+# The engine alone, for a PC with a GPU, when the website runs somewhere else with
+# compose.remote.yaml. The README has the steps. With an NVIDIA GPU:
+#   docker compose -f compose.engine.yaml -f compose.gpu.yaml up -d
+#
+# Recordings from strangers are opened only inside the engine container, which has
+# no connection to the internet or to your network. The door passes on requests and
+# holds nothing.
+name: extractor-tractor-engine
+
+x-hardened: &hardened
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  logging:
+    driver: json-file
+    options: { max-size: 10m, max-file: "3" }
+
+services:
+  door:
+    <<: *hardened
+    image: caddy:2@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7
+    cap_add: [NET_BIND_SERVICE] # the program doesn't start without it
+    command: [caddy, reverse-proxy, "--from=http://:9443", "--to=engine:9443"]
+    # Unencrypted, so only this PC can reach it unless you say otherwise. Let a VPN
+    # listen for the website and pass it on, or enter this PC's address in the VPN.
+    ports: ["${ENGINE_LISTEN:-127.0.0.1}:9443:9443"]
+    tmpfs: [/data, /config]
+    networks: [outside, engine]
+    depends_on: [engine]
+    mem_limit: 512m
+    pids_limit: 200
+
+  engine:
+    <<: *hardened
+    image: ghcr.io/pcmerc/extractor-tractor-engine:${VERSION:-latest}
+    build: { context: ., target: engine }
+    command: [engine, -addr=0.0.0.0:9443, -token-file=/token/engine, -work-dir=/work, "-max-length=15m"]
+    volumes:
+      - token:/token
+      - work:/work
+    tmpfs: [/tmp]
+    networks: [engine]
+    mem_limit: ${ENGINE_MEMORY:-8g}
+    pids_limit: 512
+
+networks:
+  outside:
+  engine:
+    internal: true # no way in or out except through the door
+
+volumes:
+  token:
+  work:

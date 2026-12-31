@@ -20,6 +20,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -965,5 +966,51 @@ func TestRequestsAreLimited(t *testing.T) {
 	files += send("/assets/app.js", 1200)
 	if limit := most(a.server.files); files < a.server.files.burst || files > limit || files == 1500 {
 		t.Errorf("%d of 1500 files passed, want at most %d", files, limit)
+	}
+}
+
+// restarting is an engine that is away at first, and restarts during its first songs.
+type restarting struct {
+	engine.Backend
+	away     *atomic.Bool
+	restarts *atomic.Int32
+}
+
+func (e restarting) Check(ctx context.Context) error {
+	if e.away.Load() {
+		return &engine.Error{Code: engine.CodeUnreachable}
+	}
+	return e.Backend.Check(ctx)
+}
+
+func (e restarting) Separate(ctx context.Context, req engine.Request, progress func(engine.Progress)) (engine.Result, error) {
+	if e.restarts.Add(-1) >= 0 {
+		return engine.Result{}, &engine.Error{Code: engine.CodeInterrupted}
+	}
+	return e.Backend.Separate(ctx, req, progress)
+}
+
+func TestEngineThatComesAndGoes(t *testing.T) {
+	var away atomic.Bool
+	var restarts atomic.Int32
+	away.Store(true)
+	restarts.Store(1)
+	a := start(t, restarting{enginetest.New(t, enginetest.Works), &away, &restarts}, func(c *Config) { c.retry = 20 * time.Millisecond })
+	alice := a.user("alice")
+	song := enginetest.Song(t, "mp3")
+	_, job := alice.upload(song, "song.mp3")
+	time.Sleep(200 * time.Millisecond)
+	if view := alice.song(job.ID); view.State != store.Queued || !view.Away {
+		t.Errorf("without an engine: %+v", view)
+	}
+	away.Store(false)
+	if view := alice.wait(job.ID); view.State != store.Done || view.Away {
+		t.Errorf("after one restart: %+v", view)
+	}
+	// It could be the song that makes the engine restart, so that isn't tried forever.
+	restarts.Store(store.MaxAttempts)
+	_, job = alice.upload(song, "song.mp3")
+	if view := alice.wait(job.ID); view.State != store.Failed || view.Error == "" {
+		t.Errorf("after many restarts: %+v", view)
 	}
 }
