@@ -401,9 +401,8 @@ invite code; each code works once:
 docker compose exec web extractor-tractor invite
 ```
 
-While this repository is private, its images are too: sign in first with
-`docker login ghcr.io` and a token that has the `read:packages` scope, or build
-them yourself with `docker compose build`.
+The images come from `ghcr.io`, and nobody needs an account to download them. To
+build them yourself, run `docker compose build` first.
 
 `.env.example` explains the settings, including those for a GPU. All
 limits, such as upload size and songs per day, are options of `serve`; see
