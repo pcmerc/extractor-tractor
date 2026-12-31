@@ -19,7 +19,7 @@ import (
 
 // Songs that an older engine separated lack what newer ones find out. All of that
 // comes from the stems, so there is no need for the original recording, or for the
-// model.
+// model that made them.
 
 // newTracks lists what an update writes.
 func newTracks(result Result, _ catalog.Model) []string {
@@ -62,7 +62,8 @@ func (l *Local) Update(ctx context.Context, req UpdateRequest, progress func(Pro
 	job := struct {
 		Tracks map[string]string `json:"tracks"`
 		Out    string            `json:"out"`
-	}{map[string]string{}, made}
+		Bars   *weights          `json:"bars"`
+	}{map[string]string{}, made, l.bars()}
 	var duration time.Duration
 	for i, stem := range req.Model.Stems {
 		progress(Progress{StageDecoding, float64(i) / float64(len(req.Model.Stems))})

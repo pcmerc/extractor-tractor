@@ -15,6 +15,7 @@ import pytest
 
 import separate
 from test_analyze import clicks
+from test_bars import tiny_network
 
 RATE = separate.SAMPLE_RATE
 SCRIPT = Path(separate.__file__)
@@ -80,6 +81,29 @@ def test_writes_every_stem_at_full_length(job):
     assert [m["gpu"] for m in messages if m["type"] == "device"] == [False, False]
     fractions = [m["fraction"] for m in messages if m.get("stage") == "separating"]
     assert fractions == sorted(fractions) and fractions[-1] <= 1
+
+
+def test_finds_bars_only_with_intact_weights(job, tmp_path):
+    network = tmp_path / "bars.safetensors"
+    tiny_network(network)
+    digest = hashlib.sha256(network.read_bytes()).hexdigest()
+
+    def once(bars):
+        code, messages, errors = run(job | {"bars": bars})
+        assert code == 0, errors
+        return messages[-1], errors
+
+    result, _ = once({"path": str(network), "sha256": digest})
+    assert result["bars"]["beats"] in range(2, 9)
+    assert all(0 <= start < len(result["beats"]) for start in result["bars"]["starts"])
+    # Songs are worth having without bars, too.
+    for bars, reason in (
+        ({"path": str(network), "sha256": "0" * 64}, "does not match"),
+        ({"path": str(tmp_path / "gone"), "sha256": digest}, "No such file"),
+        (None, ""),
+    ):
+        result, errors = once(bars)
+        assert result["bars"] is None and len(result["beats"]) > 5 and reason in errors
 
 
 def test_gives_the_same_result_every_time(job):

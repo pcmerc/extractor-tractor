@@ -32,6 +32,20 @@ export const keyName = (key) => `${note(key, key.root)} ${key.minor ? "minor" : 
 // The name of a chord in two parts, such as ["B♭", "m7"], or ["–", ""] when nobody plays.
 export const chordName = (key, chord) => (chord.kind === "none" ? ["–", ""] : [note(key, chord.root), suffixes[chord.kind] ?? ""]);
 
+const lettersOf = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
+const lettersUp = { 2: 1, 3: 2, 4: 2, 5: 3, 6: 4, 7: 4, 8: 4, 9: 5, 10: 6, 11: 6 }; // by semitones above the root
+
+// The name of a note of a chord, so many semitones above its root: the third of F♯ is
+// A♯ rather than B♭, because chords go up in thirds.
+export function noteInChord(key, chord, interval) {
+  const root = note(key, chord.root);
+  const above = interval % 12;
+  const letter = [..."CDEFGAB"][("CDEFGAB".indexOf(root[0]) + (lettersUp[above] ?? 0)) % 7];
+  const off = ((chord.root + above - lettersOf[letter] + 18) % 12) - 6;
+  // Nobody wants to read double sharps and flats here.
+  return Math.abs(off) > 1 ? note(key, wrap(chord.root + above)) : letter + (off > 0 ? "♯" : off < 0 ? "♭" : "");
+}
+
 // --- Chords for an instrument: "" as they sound, "capo1" to "capo11" as shapes on
 // a guitar with a capo on that fret, "bb", "eb" or "f" as written for an instrument
 // in that key.

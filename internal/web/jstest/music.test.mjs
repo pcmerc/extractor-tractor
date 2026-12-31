@@ -19,6 +19,18 @@ test("names of keys and chords", () => {
   ]) assert.equal(got, want);
 });
 
+test("the notes of a chord", () => {
+  const notes = (k, root, ...intervals) => intervals.map((interval) => m.noteInChord(k, chord(root, "maj"), interval)).join(" ");
+  assert.equal(notes(key(9), 6, 0, 4, 7), "F♯ A♯ C♯");
+  assert.equal(notes(key(0), 0, 0, 3, 7, 10), "C E♭ G B♭");
+  assert.equal(notes(key(0), 11, 0, 3, 6, 10), "B D F A");
+  assert.equal(notes(key(5), 10, 0, 4, 7, 14), "B♭ D F C");
+  assert.equal(notes(key(0), 0, 0, 3, 6, 9), "C E♭ G♭ A");
+  assert.equal(notes(key(0), 7, 0, 5, 7, 2), "G C D A");
+  assert.equal(notes(key(8), 1, 0, 3, 7), "D♭ F♭ A♭");
+  assert.equal(notes(key(0), 4, 0, 4, 8), "E G♯ B♯");
+});
+
 // The same examples as in internal/music/music_test.go.
 test("chords for an instrument", () => {
   for (const [instrument, want] of Object.entries({ "": "A major F♯m", capo2: "G major Em", capo11: "B♭ major Gm", bb: "B major G♯m", eb: "F♯ major D♯m", f: "E major C♯m" })) {

@@ -228,6 +228,11 @@ func TestChordsInPrompt(t *testing.T) {
 	if strings.Contains(system(song, Practice{Speed: 1}), "Estimated sections") {
 		t.Error("a song without sections has some")
 	}
+	counted := song
+	counted.Beats, counted.Bars = []float64{0.5, 1, 1.5, 2, 2.5, 3}, &music.Bars{Beats: 3, Starts: []int{2, 5}}
+	if got := system(counted, Practice{Speed: 1}); !strings.Contains(got, "- Estimated bars: 3 beats in most of them, and bar 1 starts at 0:01\n") {
+		t.Errorf("bars: %s", got[len(instructions):])
+	}
 	corrected := long
 	corrected.Chords, corrected.Corrected = long.Chords[:2], true
 	if got := system(corrected, Practice{Speed: 1}); !strings.Contains(got, "corrected the key or some of the chords by hand") ||

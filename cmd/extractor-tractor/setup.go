@@ -78,7 +78,7 @@ func cmdSetup(ctx context.Context, args []string) error {
 		}
 	}
 	terminal := term.IsTerminal(int(os.Stderr.Fd()))
-	for _, model := range chosen {
+	for _, model := range append(slices.Clone(chosen), catalog.Bars) {
 		fmt.Fprintf(os.Stderr, "Model %s (%s)\n", model.ID, model.Label)
 		last := int64(-1)
 		err := setup.InstallModel(ctx, model, setup.Models(folder), func(done, total int64) {
@@ -199,6 +199,11 @@ func cmdDoctor(ctx context.Context, args []string) error {
 				fmt.Println("note  GPU:", note)
 			}
 			report("separating on", err, device)
+		}
+		if err := setup.VerifyModel(catalog.Bars, setup.Models(backend.dir)); errors.Is(err, os.ErrNotExist) {
+			fmt.Println("note  finding bars: not downloaded; run the setup command to get chord charts without counting bars yourself")
+		} else {
+			report("finding bars", err, "intact")
 		}
 		installed := 0
 		for _, model := range catalog.Models {

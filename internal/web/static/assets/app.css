@@ -229,6 +229,94 @@ ol.songs .song::before { content: counter(song); font: 600 1.5rem/1 "Barlow Cond
 .chords button.outside { opacity: .4; }
 .chords button.picked { outline: 2px solid var(--accent); outline-offset: -2px; }
 .chords small { font-size: 1.05rem; color: inherit; }
+.chords .marks { position: absolute; inset-block: 0; left: 0; pointer-events: none; }
+.chords .marks small { position: absolute; bottom: 0; padding-left: .5rem; font-size: .75rem; line-height: 1.2; color: var(--soft); font-variant-numeric: tabular-nums; }
+.chords .marks small::before { content: ""; position: absolute; left: -2px; bottom: 0; height: 1rem; border-left: 4px solid var(--accent); }
+
+.diagrams { position: relative; display: flex; gap: .4rem; overflow-x: auto; margin-top: .4rem; padding-bottom: .2rem; }
+.diagrams button { flex: none; padding: .4rem .5rem; opacity: 1; }
+.diagrams button.now { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.diagram { margin: 0; display: grid; justify-items: center; gap: .1rem; font-weight: 400; }
+.diagram strong { font: 600 1.35rem/1 "Barlow Condensed", sans-serif; }
+.diagram strong small { font-size: 1rem; color: inherit; }
+.diagram span { font-size: .8rem; color: var(--soft); }
+.diagram svg { display: block; width: 5.6rem; }
+.diagram.ukulele svg { width: 4.4rem; }
+.diagram svg.keyboard { width: 8.5rem; margin-top: .3rem; }
+.diagram .wire { stroke: var(--soft); stroke-width: 1; }
+.diagram .nut { stroke: var(--ink); stroke-width: 4; }
+.diagram .barre { stroke: var(--ink); stroke-width: 11.2; stroke-linecap: round; }
+.diagram .dot { fill: var(--ink); }
+.diagram .open { fill: none; stroke: var(--ink); stroke-width: 1.3; }
+.diagram text { font: 600 9px Barlow, sans-serif; fill: var(--ink); text-anchor: middle; }
+.diagram text.finger { fill: var(--surface); }
+.diagram text.sign { font-size: 11px; }
+.diagram .white { fill: #fff; stroke: #555; stroke-width: .8; }
+.diagram .black { fill: #222; }
+.diagram .on { fill: var(--accent); }
+
+.chart-panel { display: grid; gap: .6rem; margin-top: .4rem; }
+.chart { position: relative; display: grid; gap: .3rem; }
+.chart-panel .chart { max-height: min(26rem, 60vh); overflow-y: auto; padding: .1rem .1rem .1rem 0; }
+.chart-row { display: grid; grid-template-columns: repeat(var(--bars, 4), minmax(0, 1fr)); }
+.chart-row > :last-child:last-child { border-right-width: 2px; }
+.chart-row h3 { grid-column: 1 / -1; margin: .5rem 0 .2rem; font: 600 1.1rem/1.1 "Barlow Condensed", sans-serif; }
+.chart-row > :not(h3) { position: relative; display: flex; align-items: center; justify-content: flex-start; gap: .2rem .5rem; min-height: 3.2rem; min-width: 0; padding: .9rem .4rem .3rem .6rem; overflow: hidden;
+  background: var(--surface); border: 0 solid var(--ink); border-left-width: 2px; border-radius: 0; font: 600 1.5rem/1 "Barlow Condensed", sans-serif; text-align: left; }
+.chart-row .chord { flex: 1 0 0; min-width: max-content; }
+.chart-row .chord small { font-size: .72em; color: inherit; }
+.chart-row .held { opacity: .5; }
+.chart-row .number { position: absolute; top: .15rem; left: .4rem; font: 400 .75rem/1 Barlow, sans-serif; }
+.chart-row .size { font-size: .9rem; border: 1px solid currentColor; border-radius: 4px; padding: .05rem .25rem; }
+.chart-row .now { background: var(--accent); color: var(--on-accent); }
+.chart-row .now small { color: inherit; }
+.chart-row .now .held { opacity: 1; }
+
+/* Stage mode: sizes follow the screen, because nobody can reach it to zoom. */
+.stage { position: fixed; inset: 0; z-index: 5; height: 100dvh; display: grid; grid-template-rows: auto minmax(0, 1fr) auto auto auto; gap: min(1rem, 2vh); overflow: hidden; background: var(--ground);
+  padding: max(.8rem, env(safe-area-inset-top)) max(1.2rem, env(safe-area-inset-right)) max(.8rem, env(safe-area-inset-bottom)) max(1.2rem, env(safe-area-inset-left)); font-family: "Barlow Condensed", sans-serif; }
+.staged, .staged body { overflow: hidden; }
+.stage header, .stage footer { display: flex; align-items: center; gap: 1rem; justify-content: space-between; }
+.stage header { font-size: clamp(1.4rem, 5vmin, 3rem); line-height: 1.1; min-width: 0; }
+.stage header > div { display: flex; flex-wrap: wrap; gap: 0 1.2rem; align-items: baseline; min-width: 0; }
+.stage header span { color: var(--soft); }
+.stage header button { flex: none; font-size: 2rem; width: 3.2rem; height: 3.2rem; padding: 0; }
+.stage .chords-now { container-type: size; display: flex; align-items: center; justify-content: center; gap: 6vw; min-height: 0; --big: min(80cqh, 27cqw); --picture: min(62cqh, 34cqw); }
+.stage .name { font-weight: 600; font-size: var(--big); line-height: 1; white-space: nowrap; }
+.stage .name small { font-size: .6em; color: inherit; }
+.stage .after { color: var(--soft); display: grid; justify-items: center; gap: min(.3rem, 1cqh); }
+.stage .after .name { font-size: calc(var(--big) * .45); }
+.stage .after .in { font-size: clamp(1rem, 4vmin, 2.2rem); white-space: nowrap; }
+.stage .diagram strong { font-size: calc(var(--picture) * .42); }
+.stage .diagram strong small { font-size: .7em; }
+.stage .diagram svg { width: auto; height: var(--picture); }
+.stage .diagram svg.keyboard { width: min(calc(var(--picture) * 1.8), 80cqw); height: auto; }
+.stage .diagram span:not(.hidden) { font-size: clamp(.9rem, 3vmin, 1.8rem); }
+.stage .after .diagram { zoom: .6; }
+.stage .dots { display: flex; justify-content: center; align-items: center; gap: min(1.6rem, 3vw); min-height: 1.8rem; font-size: clamp(1.1rem, 4vmin, 2rem); color: var(--soft); font-variant-numeric: tabular-nums; }
+.stage .dots span { min-width: 5ch; }
+.stage .dots i { width: clamp(1rem, 3.4vmin, 1.8rem); aspect-ratio: 1; border-radius: 50%; border: 2px solid var(--soft); }
+.stage .dots i.on { background: var(--accent); border-color: var(--accent); }
+.stage .chart-row > :not(h3) { min-height: min(4.5rem, 11vh); padding-block: .3rem; font-size: clamp(1.3rem, min(5.5vw, 7vh), 3.4rem); }
+.stage .chart-row + .chart-row { opacity: .7; }
+.stage footer { justify-content: flex-start; font-size: clamp(1.1rem, 3.5vmin, 1.8rem); color: var(--soft); font-variant-numeric: tabular-nums; }
+.stage footer .short-title { margin-left: auto; white-space: nowrap; }
+/* A phone on its side: everything in one line that can be. */
+@media (max-height: 30rem) and (min-aspect-ratio: 1) {
+  .stage { grid-template: auto minmax(0, 1fr) auto auto / auto minmax(0, 1fr); }
+  .stage header, .stage .chords-now, .stage .chart { grid-column: 1 / -1; }
+  .stage .chart { grid-row: 3; }
+  .stage footer, .stage .dots { grid-row: 4; }
+  .stage footer .short-title { display: none; }
+  .stage .play, .stage header button { width: 2.6rem; height: 2.6rem; min-height: 0; }
+  .stage .play { scale: .8; }
+  .stage .chords-now { --picture: min(90cqh, 26cqw); }
+  .stage .diagram { grid-template-columns: auto auto; align-items: center; gap: 0 1.5vw; }
+  .stage .diagram span:not(.hidden) { grid-column: 1 / -1; }
+  .stage .diagram svg.keyboard { width: 34cqw; }
+}
+@media (max-aspect-ratio: 1) { .stage .chords-now { flex-direction: column; gap: 3vh; --big: min(42cqw, 55cqh); --picture: min(50cqw, 38cqh); } }
+
 .chord-editor { display: flex; flex-wrap: wrap; align-items: end; gap: .9rem 2rem; padding: 1rem; margin-top: .4rem; background: var(--surface); border: 1px solid var(--line); border-radius: var(--round); }
 .chord-editor strong { min-width: 7.5rem; text-align: center; font-variant-numeric: tabular-nums; }
 
@@ -307,3 +395,19 @@ kbd { font: 600 .8rem/1 Barlow, sans-serif; border: 1px solid var(--line); borde
   .settings { gap: .9rem 1.4rem; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+
+/* The sheet with the chord chart is only for paper. */
+.sheet { display: none; }
+@media print {
+  :root { --ground: #fff; --surface: #fff; --sunk: #fff; --line: #999; --ink: #000; --soft: #444; --accent: #000; color-scheme: light; }
+  body:has(.sheet) > :not(.sheet) { display: none !important; }
+  .sheet { display: grid; gap: .7rem; }
+  .sheet h1 { font-size: 1.8rem; }
+  .sheet .diagrams { flex-wrap: wrap; overflow: visible; gap: .5rem 1rem; }
+  .sheet .diagram svg { width: 4rem; }
+  .sheet .diagram svg.keyboard { width: 6.5rem; }
+  .sheet .chart { display: block; }
+  .sheet .chart-row { break-inside: avoid; margin-bottom: .35rem; }
+  .sheet .chart-row > :not(h3) { min-height: 2.6rem; padding-block: .8rem .2rem; font-size: 1.3rem; }
+  .sheet .chart-row h3 { break-after: avoid; }
+}

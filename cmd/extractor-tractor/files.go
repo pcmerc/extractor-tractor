@@ -173,8 +173,9 @@ func placeFindings(folder, partial string, result engine.Result, parts []string,
 		// The user may have corrected it since it was made.
 		return "; kept the " + chordSheet + " that was there", nil
 	}
+	song := music.Song{Key: *result.Key, Chords: result.Chords, Sections: result.Sections, Beats: result.Beats, Bars: result.Bars}
 	path := filepath.Join(partial, chordSheet)
-	if err := os.WriteFile(path, []byte(music.Sheet(*result.Key, result.Chords, result.Sections, instrument)), 0o644); err != nil {
+	if err := os.WriteFile(path, []byte(song.Sheet(instrument)), 0o644); err != nil {
 		return "", err
 	}
 	return "; chords are in " + chordSheet, os.Rename(path, sheet)
@@ -189,7 +190,11 @@ func printFindings(result engine.Result, parts []string, chords string) {
 		fmt.Println("  the guitar track isn't split further: all of it sounds from the same place")
 	}
 	if result.BPM > 0 {
-		fmt.Printf("  about %.0f BPM\n", result.BPM)
+		bars := ""
+		if result.Bars != nil {
+			bars = fmt.Sprintf(", probably with %d beats in a bar", result.Bars.Beats)
+		}
+		fmt.Printf("  about %.0f BPM%s\n", result.BPM, bars)
 	}
 	if tuning := result.Tuning; tuning != nil && max(*tuning, -*tuning) >= engine.OutOfTune {
 		direction := "flat"

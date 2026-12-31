@@ -183,6 +183,7 @@ func cmdEngine(ctx context.Context, args []string) error {
 	if err := backend.Check(ctx); err != nil {
 		return err
 	}
+	warnWithoutBars(backend)
 	go local.logDevice(ctx, backend)
 	server, err := engine.NewServer(backend, token, local.work, engine.ServerLimits{
 		MaxUpload: *upload << 20, MaxDuration: *length, MaxJobs: *jobs, Abandoned: 2 * time.Minute,

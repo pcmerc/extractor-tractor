@@ -5,12 +5,16 @@ everything else, so that you can mute your own part and play along.
 
 - **Web application** with accounts and a practice player: mute, solo and volume
   for each track, 50 to 150% speed without changing pitch, key changes, named
-  sections to loop on the beat, a speed trainer, a metronome that follows the band,
+  sections to loop on beats or whole bars, a speed trainer, a metronome that follows the band,
   and export of your own backing track.
 - **Hands-free**: a foot pedal plays, loops and changes songs while your hands stay
   on your instrument.
 - **Key and chords**, found in the recording and shown while the song plays, also
-  for a guitar with a capo or a trumpet. You can correct them by hand.
+  for a guitar with a capo or a trumpet, with diagrams for guitar, ukulele and piano.
+  You can correct them by hand.
+- **Chord chart:** the song bar by bar, to read along or to print.
+- **Stage mode:** large chords and what comes next, for a phone or tablet on a music
+  stand.
 - **Tuning:** says how far the recording is from concert pitch, and corrects it with
   one click, so that you don't have to retune your instrument.
 - **Two guitars apart**: many recordings have one guitar in the middle and another at
@@ -26,7 +30,8 @@ everything else, so that you can mute your own part and play along.
   model behind an OpenAI-compatible API, such as Ollama.
 
 The separation is done by [Demucs](https://github.com/adefossez/demucs), an AI
-model that runs on your own hardware. Recordings are never sent to anyone else,
+model that runs on your own hardware. So does [Beat This!](https://github.com/CPJKU/beat_this),
+which finds the bars. Recordings are never sent to anyone else,
 with one exception that is off by default and that each user has to start: sending a
 guitar track to [Music.AI](#lead-and-rhythm-with-musicai).
 
@@ -69,7 +74,9 @@ they are.
 | `4stem` | vocals, drums, bass, other | Cleaner, but guitar and keys stay together. |
 | `4stem-hq` | vocals, drums, bass, other | Best quality, about four times slower. |
 
-`setup` downloads the default model; `setup -models all` gets the others too.
+`setup` downloads the default model and the one that finds bars, together 130 MB;
+`setup -models all` gets the others too. If you installed the engine before version 0.10,
+run `setup` once more, or songs come without bars.
 Without a GPU, on four processor cores, the default takes a bit less time than
 the song lasts. If something doesn't work, `extractor-tractor doctor` says what is missing.
 macOS blocks downloaded programs that aren't signed; allow this one with
@@ -161,10 +168,9 @@ Then open <http://localhost:8080>.
 ### Practising
 
 - **Loops:** drag across the tracks to loop a part. It starts and ends on a beat, so
-  that it repeats in time; turn off *On the beat* to choose any place. Drag an end to
-  change it, or use the buttons to move the loop or make it shorter or longer by as many
-  beats as you choose, for example the 4 of a bar. The program finds beats, but not where
-  a bar begins: if the loop starts on the wrong one, move it by 1 beat.
+  that it repeats in time; choose *On a bar* for whole [bars](#bars-and-chord-chart), or
+  *Anywhere*. Drag an end to change it, or use the buttons to move the loop or make it
+  shorter or longer by as many beats or bars as you choose.
 - **Sections:** save a loop under a name. A click on the name takes you back to it. The
   program also [suggests sections](#suggested-sections).
 - **Speed trainer:** plays the loop slowly and speeds it up by itself, for
@@ -173,6 +179,9 @@ Then open <http://localhost:8080>.
   stays with a band that speeds up or slows down. If it clicks between the beats
   or at another tempo than you would, tap along with the song: press T on every
   beat, a few times.
+- **Stage mode** fills the screen with the chord that is played, the next one and when
+  it comes, the bars around it, and the section that follows. It works with a foot pedal,
+  and the next song of a setlist opens in it as well. Press F or Escape to leave.
 - **Foot pedal:** see [below](#hands-free).
 - **On all your devices:** sections, volumes, speed and the other settings of
   your own songs are stored with the song on the server. For songs that someone
@@ -182,8 +191,8 @@ Then open <http://localhost:8080>.
 
 Page turners and other pedals that connect by Bluetooth or USB as a keyboard work in the
 player. Choose *Foot pedal…*, then what you want to do, and press the pedal: play or pause,
-go back to the start, mark a loop, go to the next section, change the speed, record, or
-open the next song of a setlist. To mark a loop with one pedal, press it where the loop
+go back to the start, mark a loop, go to the next section, change the speed, record, say
+where beat 1 is, turn stage mode on, or open the next song of a setlist. To mark a loop with one pedal, press it where the loop
 starts, where it ends, and once more to turn it off. The choice is kept on each device.
 Pedals that only send MIDI don't work.
 
@@ -196,7 +205,8 @@ New versions find out more about a song. Songs that are here already get that to
 without being uploaded again: choose *Update* on the song's page, or *Update all* in
 your list. It takes less time than separating a song, and you can go on playing
 meanwhile. The tracks, your sections, corrected chords, settings, setlists and links
-stay. Songs from before version 0.8 get the tuning, those from before 0.7 also the
+stay. Songs from before version 0.10 get [bars](#bars-and-chord-chart), those from before
+0.8 also the tuning, those from before 0.7 also the
 [guitar in two parts](#two-guitars-apart), and older ones the chords, suggested
 sections and beats for the metronome.
 
@@ -253,6 +263,10 @@ in B♭, E♭ and F, such as trumpet, alto saxophone and French horn. This chang
 what is written, not the sound. On the command line, `separate -chords-for capo2`
 does the same for `chords.txt`; `bb`, `eb` and `f` are the others.
 
+**Chord diagrams** show how to play each chord on guitar, ukulele or piano, for the
+instrument and key that you chose above. Click one to see another way to play it. They
+are common fingerings, not necessarily those of the recording.
+
 **To correct them,** choose *Correct them* above the chords of your own song and
 click a chord. You can rename it, alone or together with all others of that name,
 move its start by a beat, split it, or give its time to the chord before it. The
@@ -265,6 +279,34 @@ minor and seventh chords, and gives anything else the nearest of those names. Wi
 minor were right 77% of the time, and the key in 131 of them. The same recordings
 helped to tune the program, so expect a bit less. Songs with nothing but drums or
 voices get no chords.
+
+### Bars and chord chart
+
+*Chord chart* shows the song bar by bar, with sections as headings. It marks the bar that
+is played; click one to go there. *Print…* puts it on paper, or into a PDF, together with
+the chord diagrams if they are on. On the command line, `chords.txt` has the same chart
+below the list of chords.
+
+The program estimates where bars begin. If it is wrong, one tap puts it right:
+
+- *Beat 1* (or the key B) says that a bar begins at the current position. All others
+  follow, forwards and backwards.
+- *Beat 1 from here on* (Shift and B) leaves what comes before as it is. Use it where a
+  song has an odd bar.
+- If bars are twice too long or too short, choose the number of beats beside it.
+
+Check the bars by ear before you rely on them. In a test, the program listened to a minute
+of 113 songs from [Slakh2100](http://www.slakh.com), whose bars are known:
+
+| Songs | Right | Lines right, but twice or half as many | Wrong, at least in part |
+| --- | --- | --- | --- |
+| 93 with the same bars throughout | 65 | 11 | 17 |
+| 20 with odd bars | 3 | | 17 |
+
+After an odd bar, the estimate often stays off, so expect to use *Beat 1 from here on*
+there. The test songs were played by software from sheet music, not by a band, so real
+recordings may do better or worse. Half of the songs also helped to choose the
+settings; the other half did a little worse.
 
 ### Tuning
 
@@ -583,8 +625,8 @@ change the sound.
 
 The program contains the
 [Signalsmith Stretch](https://signalsmith-audio.co.uk/code/stretch/) library
-(MIT) and the [Barlow](https://github.com/jpt/barlow) typeface (OFL). Demucs and
-its models are published under the MIT licence. Releases and images include the
+(MIT) and the [Barlow](https://github.com/jpt/barlow) typeface (OFL). Demucs, Beat This! and
+their models are published under the MIT licence. Releases and images include the
 licences of all Go packages in `licenses`. The engine images for GPUs also
 contain libraries from NVIDIA, AMD or Intel under their own licences, which are
 beside the packages in `/opt/engine/venv`.

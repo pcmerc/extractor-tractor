@@ -33,10 +33,13 @@ type playerSettings struct {
 	Loop      *span           `json:"loop"`
 	LoopOn    bool            `json:"loopOn"`
 	Free      bool            `json:"free"`     // loops don't have to be on the beat
+	OnBar     bool            `json:"onBar"`    // loops start and end with a bar
 	LoopStep  int             `json:"loopStep"` // how many beats a loop moves, or 0 for the usual number
+	LoopBars  int             `json:"loopBars"` // the same in bars, for loops that start with one
 	Beats     int             `json:"beats"`    // of the count-in
 	BPM       float64         `json:"bpm"`
 	Tapped    *float64        `json:"tapped"` // when the user tapped a beat
+	Bars      *barSettings    `json:"bars"`
 	Metronome bool            `json:"metronome"`
 	Click     float64         `json:"click"` // loudness of the clicks
 	Trainer   trainer         `json:"trainer"`
@@ -45,7 +48,32 @@ type playerSettings struct {
 	// Split says how the guitar track is shown: empty for whole, or one of the
 	// names below.
 	Split string `json:"split"`
+	// Diagrams names what the chords are shown for: empty for nothing, or one of the
+	// names below.
+	Diagrams string `json:"diagrams"`
 }
+
+// barSettings says how the user corrected the bars.
+type barSettings struct {
+	Count int       `json:"count"` // beats in a bar, or 0 for as many as were estimated
+	Ones  []float64 `json:"ones"`  // times at which a bar starts, in order
+	Whole bool      `json:"whole"` // the first of them also counts for what comes before it
+}
+
+func (b barSettings) corrected() bool { return b.Count != 0 || len(b.Ones) > 0 }
+
+func (b barSettings) valid(seconds float64) bool {
+	last := -1.0
+	for _, one := range b.Ones {
+		if !between(one, 0, seconds+0.1) || one <= last {
+			return false
+		}
+		last = one
+	}
+	return (b.Count == 0 || b.Count >= 2 && b.Count <= 8) && len(b.Ones) <= maxOnes
+}
+
+var diagrams = []string{"", "guitar", "ukulele", "piano"}
 
 const (
 	splitSides = "sides" // what sounds in the middle and at the sides
@@ -78,6 +106,7 @@ const (
 	maxSectionName = 60
 	minSpan        = 0.25 // seconds
 	maxCents       = 50
+	maxOnes        = 50
 )
 
 var errPractice = errors.New("practice settings out of range")
@@ -93,7 +122,8 @@ func (p *playerSettings) check(job store.Job) error {
 	tracks := slices.Concat(job.Result.Stems, parts(job))
 	ok := len(p.Tracks) <= len(tracks) && (p.Split == "" || p.Split == splitSides || p.Split == splitLead) && between(p.Rate, 0.5, 1.5) && p.Semitones >= -12 && p.Semitones <= 12 && p.Cents >= -maxCents && p.Cents <= maxCents &&
 		(p.Loop == nil || p.Loop.valid(job.Result.Seconds)) && (p.Loop != nil || !p.LoopOn) &&
-		p.LoopStep >= 0 && p.LoopStep <= 16 && p.Beats >= 0 && p.Beats <= 8 && (p.BPM == 0 || between(p.BPM, 30, 300)) &&
+		p.LoopStep >= 0 && p.LoopStep <= 16 && p.LoopBars >= 0 && p.LoopBars <= 16 && !(p.Free && p.OnBar) &&
+		(p.Bars == nil || p.Bars.valid(job.Result.Seconds)) && slices.Contains(diagrams, p.Diagrams) && p.Beats >= 0 && p.Beats <= 8 && (p.BPM == 0 || between(p.BPM, 30, 300)) &&
 		(p.Tapped == nil || between(*p.Tapped, 0, job.Result.Seconds+0.1)) && between(p.Click, 0, 1) &&
 		between(p.Trainer.From, 0.5, 1.5) && between(p.Trainer.To, 0.5, 1.5) && between(p.Trainer.Step, 0.01, 0.5) &&
 		p.Trainer.Every >= 1 && p.Trainer.Every <= 20 && p.Instrument.Valid()

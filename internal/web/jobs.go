@@ -71,6 +71,9 @@ type jobView struct {
 	Chords []music.Chord `json:"chords,omitempty"`
 	// The sections as the engine sees them; those of the owner are in Practice.
 	Suggested []music.Section `json:"suggested,omitempty"`
+	Bars      *music.Bars     `json:"bars,omitempty"`
+	// CorrectedBars is what the owner said about the bars, for songs behind a link.
+	CorrectedBars *barSettings `json:"corrected_bars,omitempty"`
 	// Whether the owner changed the key or the chords, and the number to send
 	// along with the next change.
 	Corrected     bool  `json:"corrected,omitempty"`
@@ -209,16 +212,24 @@ func (s *Server) getJob(source jobSource, own bool) http.HandlerFunc {
 			return
 		}
 		view.Beats, view.Chords, view.Corrected, view.ChordsVersion = job.Result.Beats, job.Chords, job.Corrected, job.HarmonyVersion
-		view.Suggested = job.Result.Sections
+		view.Suggested, view.Bars = job.Result.Sections, job.Result.Bars
 		// Behind a link, nobody learns how the owner practises, or whether their
 		// account at another service works.
 		if !own {
 			view.Lead, view.Outdated, view.Update = nil, false, nil
 		}
-		if own && job.State == store.Done {
-			if view.Practice, err = s.practice(r, job); err != nil {
+		if job.State == store.Done {
+			practice, err := s.practice(r, job)
+			if err != nil {
 				internal(w, r, err)
 				return
+			}
+			if own {
+				view.Practice = practice
+			} else if practice != nil && practice.Player != nil && practice.Player.BPM == job.Result.BPM {
+				// Corrections are different: they are about the song. This one counts beats
+				// of the tempo that everyone starts with.
+				view.CorrectedBars = practice.Player.Bars
 			}
 		}
 		httpx.JSON(w, http.StatusOK, view)
@@ -513,9 +524,17 @@ func (s *Server) postCoach(w http.ResponseWriter, r *http.Request, user store.Us
 		badRequest(w, "That request could not be read.")
 		return
 	}
-	song := coach.Song{Title: job.Title, Seconds: job.Result.Seconds, BPM: job.Result.BPM, Key: job.Key, Chords: job.Chords, Corrected: job.Corrected, Sections: job.Result.Sections, Tuning: job.Result.Tuning}
+	song := coach.Song{Title: job.Title, Beats: job.Result.Beats, Bars: job.Result.Bars, Seconds: job.Result.Seconds, BPM: job.Result.BPM, Key: job.Key, Chords: job.Chords, Corrected: job.Corrected, Sections: job.Result.Sections, Tuning: job.Result.Tuning}
 	for _, stem := range slices.Concat(job.Result.Stems, parts(job)) {
 		song.Stems = append(song.Stems, coach.Stem{Name: stem.Name, LevelDB: stem.LevelDB})
+	}
+	practice, err := s.practice(r, job)
+	if err != nil {
+		internal(w, r, err)
+		return
+	}
+	if practice != nil && practice.Player != nil && practice.Player.Bars != nil && practice.Player.Bars.corrected() {
+		song.Bars = nil // because the estimate was wrong
 	}
 	if err := coach.Validate(song, body.Practice, body.Messages); err != nil {
 		badRequest(w, "Keep questions under 2000 characters. If the conversation is long, start a new one.")
@@ -545,7 +564,7 @@ func (s *Server) postCoach(w http.ResponseWriter, r *http.Request, user store.Us
 		}
 		return http.NewResponseController(w).Flush()
 	}
-	err := s.config.Coach.Ask(r.Context(), song, body.Practice, body.Messages, func(text string) error {
+	err = s.config.Coach.Ask(r.Context(), song, body.Practice, body.Messages, func(text string) error {
 		return send(map[string]string{"text": text})
 	})
 	switch {

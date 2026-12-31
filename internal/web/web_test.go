@@ -360,7 +360,7 @@ func TestPractice(t *testing.T) {
 		}
 		return view
 	}
-	if view := get(alice, path); view.Practice != nil || len(view.Beats) != 6 || view.Tuning == nil || *view.Tuning != -20 {
+	if view := get(alice, path); view.Practice != nil || len(view.Beats) != 6 || view.Bars == nil || view.Bars.Beats != 4 || view.Tuning == nil || *view.Tuning != -20 {
 		t.Errorf("new song: %+v", view)
 	}
 
@@ -370,6 +370,7 @@ func TestPractice(t *testing.T) {
 			"tracks": []any{map[string]any{"name": "guitar", "mute": true, "solo": false, "volume": 0.5}}, "rate": 0.75, "semitones": -2, "cents": 20,
 			"loop": map[string]any{"start": 1, "end": 2.5}, "loopOn": true, "free": true, "loopStep": 3, "beats": 4, "bpm": 120, "tapped": nil, "metronome": true, "click": 0.7,
 			"trainer": map[string]any{"from": 0.7, "to": 1, "step": 0.05, "every": 2}, "instrument": "capo3",
+			"bars": map[string]any{"count": 3, "ones": []any{0.25, 1.75}, "whole": true}, "onBar": false, "loopBars": 2, "diagrams": "ukulele",
 		}
 		maps.Copy(player, change)
 		return map[string]any{"player": player}
@@ -385,6 +386,7 @@ func TestPractice(t *testing.T) {
 	}
 	view := get(alice, path)
 	if view.Practice == nil || view.Practice.Player.Rate != 0.75 || view.Practice.Player.Cents != 20 || !view.Practice.Player.Free || view.Practice.Player.LoopStep != 3 || !view.Practice.Player.Tracks[0].Mute || view.Practice.Player.Loop.End != 2.5 || view.Practice.Player.Instrument != "capo3" ||
+		view.Practice.Player.LoopBars != 2 || view.Practice.Player.Diagrams != "ukulele" || !reflect.DeepEqual(view.Practice.Player.Bars, &barSettings{3, []float64{0.25, 1.75}, true}) ||
 		len(view.Practice.Sections) != 1 || view.Practice.Sections[0] != (section{"Solo", 1, 2}) {
 		t.Errorf("got %+v", view.Practice)
 	}
@@ -392,9 +394,17 @@ func TestPractice(t *testing.T) {
 	// Nobody else sees them, not even with a link to the song.
 	_, reply := alice.json("POST", path+"/share", nil)
 	_, secret, _ := strings.Cut(reply["link"].(string), "/#/shared/")
-	if view := get(bob, "/api/shared/"+secret); view.Practice != nil || len(view.Beats) != 6 || view.Key == nil || len(view.Chords) != 2 || len(view.Suggested) != 2 {
+	if view := get(bob, "/api/shared/"+secret); view.Practice != nil || len(view.Beats) != 6 || view.Key == nil || len(view.Chords) != 2 || len(view.Suggested) != 2 || view.Bars == nil {
 		t.Errorf("behind the link: %+v", view)
+	} else if view.CorrectedBars == nil || view.CorrectedBars.Count != 3 {
+		t.Errorf("bars behind the link: %+v, but the owner corrected them", view.CorrectedBars)
 	}
+	// Bars that the owner counted at another tempo would be wrong for everyone else.
+	alice.json("PATCH", path+"/practice", settings(map[string]any{"bpm": 60}))
+	if view := get(bob, "/api/shared/"+secret); view.CorrectedBars != nil {
+		t.Errorf("bars at another tempo: %+v", view.CorrectedBars)
+	}
+	alice.json("PATCH", path+"/practice", settings(nil))
 	if status, _ := bob.json("PATCH", path+"/practice", settings(nil)); status != http.StatusNotFound {
 		t.Errorf("bob: got %d", status)
 	}
@@ -404,6 +414,12 @@ func TestPractice(t *testing.T) {
 		"semitones":       settings(map[string]any{"semitones": 13}),
 		"cents":           settings(map[string]any{"cents": 51}),
 		"loop step":       settings(map[string]any{"loopStep": 17}),
+		"loop bars":       settings(map[string]any{"loopBars": 17}),
+		"free on bars":    settings(map[string]any{"free": true, "onBar": true}),
+		"bar of one":      settings(map[string]any{"bars": map[string]any{"count": 1}}),
+		"bar after end":   settings(map[string]any{"bars": map[string]any{"ones": []any{100}}}),
+		"bars backwards":  settings(map[string]any{"bars": map[string]any{"ones": []any{2, 1}}}),
+		"diagrams":        settings(map[string]any{"diagrams": "<b>"}),
 		"half a cent":     settings(map[string]any{"cents": 0.5}),
 		"track":           settings(map[string]any{"tracks": []any{map[string]any{"name": "<script>", "volume": 1}}}),
 		"volume":          settings(map[string]any{"tracks": []any{map[string]any{"name": "bass", "volume": 2}}}),

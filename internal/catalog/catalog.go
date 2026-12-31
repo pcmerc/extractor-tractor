@@ -1,4 +1,4 @@
-// Package catalog lists the separation models that the program may use.
+// Package catalog lists the AI models that the program may use.
 //
 // It is the single source of truth: users pick a model by ID, and only the
 // files listed here, matching the hashes listed here, are ever loaded.
@@ -26,7 +26,7 @@ type File struct {
 	Size   int64
 }
 
-const huggingFace = "https://huggingface.co/adefossez/"
+const huggingFace = "https://huggingface.co/"
 
 // Default is the model used when the user does not choose one.
 const Default = "6stem"
@@ -70,10 +70,23 @@ var Models = []Model{
 
 func hf(repo, signature, revision, sha256 string, size int64) File {
 	name := signature + ".safetensors"
-	return File{Name: name, URL: huggingFace + repo + "/resolve/" + revision + "/" + name, SHA256: sha256, Size: size}
+	return File{Name: name, URL: huggingFace + "adefossez/" + repo + "/resolve/" + revision + "/" + name, SHA256: sha256, Size: size}
 }
 
-// Find returns the model with the given ID.
+// Bars is the model that finds out where bars begin. It belongs to every installation,
+// but songs can be separated without it.
+var Bars = Model{
+	ID:    "bars",
+	Label: "Beat This!",
+	Files: []File{{
+		Name:   "beat-this-final0.safetensors",
+		URL:    huggingFace + "safe-models/beat-this-final0/resolve/39ec64821baf38aa16fafa500a91379c16db0062/model.safetensors",
+		SHA256: "f758c77ba5d862cad3718a95705964e9af55298b1fb3544c62c9d79184ea0f2e",
+		Size:   81029488,
+	}},
+}
+
+// Find returns the separation model with the given ID.
 func Find(id string) (Model, bool) {
 	i := slices.IndexFunc(Models, func(m Model) bool { return m.ID == id })
 	if i < 0 {

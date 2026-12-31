@@ -66,7 +66,7 @@ const (
 // Analysis is the version of what this engine finds out about a song once it is
 // separated. It goes up when there is something new, so that older songs can be
 // updated.
-const Analysis = 1
+const Analysis = 2
 
 // Result describes the separated song.
 type Result struct {
@@ -80,6 +80,9 @@ type Result struct {
 	FirstBeat float64 `json:"first_beat"`
 	// Beats are the times of all beats, in order. Older engines send none.
 	Beats []float64 `json:"beats,omitempty"`
+	// Bars says on which of them bars start, as an estimate. It is nil when there are
+	// too few, or the engine is an older one.
+	Bars *music.Bars `json:"bars,omitempty"`
 	// Key is nil and Chords is empty when there was no harmony to be found, or
 	// the engine is an older one. Both are estimates.
 	Key    *music.Key    `json:"key,omitempty"`
@@ -172,6 +175,9 @@ func (r Result) validate(model catalog.Model) error {
 			return errors.New("beats out of order")
 		}
 		last = beat
+	}
+	if r.Bars != nil && !r.Bars.Valid(len(r.Beats)) {
+		return errors.New("unexpected bars in result")
 	}
 	if r.Key != nil && !r.Key.Valid() {
 		return errors.New("unknown key")
