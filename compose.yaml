@@ -3,6 +3,9 @@
 #
 # Recordings from strangers are opened only inside the engine container, which
 # has no connection to the internet and holds no accounts.
+#
+# To run the engine on another machine, such as a PC with a GPU, see
+# compose.remote.yaml and compose.engine.yaml.
 name: extractor-tractor
 
 x-hardened: &hardened
@@ -40,8 +43,8 @@ services:
       - -addr=0.0.0.0:8080
       - -public-url=https://${DOMAIN}
       - -trusted-proxies=10.213.47.0/24
-      - -backend=http://engine:9443
-      - -backend-insecure # stays inside the private "engine" network
+      - -backend=${ENGINE_URL:-http://engine:9443}
+      - -backend-insecure=${ENGINE_INSECURE:-true} # stays inside the private "engine" network
       - -backend-token-file=/token/engine
       - -registration=${REGISTRATION:-invite}
       - -sharing=${SHARING:-accounts}

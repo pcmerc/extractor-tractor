@@ -22,8 +22,8 @@ as if it were already taken over.
   says whether the system supports this. macOS and Windows have only the time
   limit, so use the containers there for files that you don't trust.
 - Python sees only raw samples, never the original file.
-- With `compose.yaml`, all of this happens in a container without internet
-  access, accounts or root rights, and with a read-only file system.
+- With `compose.yaml` or `compose.engine.yaml`, all of this happens in a container
+  without internet access, accounts or root rights, and with a read-only file system.
 
 ## Models and Python packages are checked
 
@@ -158,6 +158,10 @@ variables, where other programs could see them, and are never logged.
   are not encrypted on disk.
 - The engine's token gives full use of the engine. Create one per engine, and
   replace it by deleting the token file and restarting.
+- With the engine on another machine, songs and the token travel between the two. The
+  program insists on https unless you allow http, which is only safe inside a VPN.
+  `compose.engine.yaml` lets nobody but the PC itself reach the engine until you say
+  otherwise. The website trusts what the engine says about a song, within limits.
 - The limits slow down a flood of requests but can't stop a large attack. Put a
   service for that in front if you expect one.
 - Whoever can read a user's mail can set a new password, if that user added their

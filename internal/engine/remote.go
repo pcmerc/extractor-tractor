@@ -76,7 +76,7 @@ func refusal(response *http.Response) error {
 		code = CodeUnreachable
 	}
 	if response.StatusCode == http.StatusNotFound {
-		code = CodeFailed // the engine restarted and forgot the job
+		code = CodeInterrupted // the engine restarted and forgot the job
 	}
 	return fail(code, "engine answered %s", response.Status)
 }

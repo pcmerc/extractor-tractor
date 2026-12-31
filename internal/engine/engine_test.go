@@ -8,11 +8,14 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -327,6 +330,42 @@ func TestCancel(t *testing.T) {
 		if !errors.Is(err, context.Canceled) || time.Since(start) > 15*time.Second {
 			t.Errorf("%s: got %v after %v", name, err, time.Since(start))
 		}
+	}
+}
+
+// A PC that restarts in the middle of a song knows nothing about it afterwards.
+func TestEngineRestarts(t *testing.T) {
+	before, _ := serve(t, enginetest.New(t, enginetest.Hangs), engine.ServerLimits{})
+	after, _ := serve(t, enginetest.New(t, enginetest.Works), engine.ServerLimits{})
+	const down = "down"
+	var answers atomic.Value
+	answers.Store(before.URL)
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		to := answers.Load().(string)
+		if to == down {
+			answers.Store(after.URL)
+			http.Error(w, "Bad Gateway", http.StatusBadGateway)
+			return
+		}
+		target, _ := url.Parse(to)
+		httputil.NewSingleHostReverseProxy(target).ServeHTTP(w, r)
+	}))
+	defer front.Close()
+	remote, err := engine.NewRemote(front.URL, token, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	song := request(t, enginetest.Song(t, "wav"))
+	_, err = remote.Separate(t.Context(), song, func(p engine.Progress) {
+		if p.Stage == engine.StageSeparating {
+			answers.CompareAndSwap(before.URL, down)
+		}
+	})
+	if code := engine.Code(err); code != engine.CodeInterrupted || !engine.Passing(code) {
+		t.Errorf("got %v", err)
+	}
+	if _, err := remote.Separate(t.Context(), song, func(engine.Progress) {}); err != nil {
+		t.Errorf("second try: %v", err)
 	}
 }
 

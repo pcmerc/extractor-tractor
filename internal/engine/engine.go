@@ -235,6 +235,7 @@ const (
 	CodeNotReady    = "not_ready"
 	CodeBusy        = "busy"
 	CodeUnreachable = "unreachable"
+	CodeInterrupted = "interrupted"
 	CodeOutdated    = "outdated"
 	CodeFailed      = "failed"
 )
@@ -249,8 +250,15 @@ var messages = map[string]string{
 	CodeNotReady:    "The separation engine isn't set up yet.",
 	CodeBusy:        "The separation engine is busy. Try again soon.",
 	CodeUnreachable: "The separation engine can't be reached.",
+	CodeInterrupted: "The separation engine was restarted before it was done. Try again.",
 	CodeOutdated:    "The separation engine is an older version, which can't do that yet.",
 	CodeFailed:      "Something went wrong while separating that recording.",
+}
+
+// Passing says whether an error is about the engine's situation and not about the
+// song, so that it's worth trying again later.
+func Passing(code string) bool {
+	return code == CodeUnreachable || code == CodeBusy || code == CodeInterrupted
 }
 
 // Message returns text for users. Unknown codes get the general message.

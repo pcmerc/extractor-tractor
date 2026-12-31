@@ -151,6 +151,9 @@ system's certificates on macOS and Windows. Plain `http` is refused beyond the
 same machine unless you pass `-backend-insecure`, which is meant for private
 networks and VPNs.
 
+For a website on a server and the engine on a PC at home, there is a
+[ready-made setup](#the-website-on-a-server-the-engine-on-your-pc).
+
 ## Web application
 
 ### On your own machine
@@ -413,6 +416,87 @@ blocks and deletes accounts and helps people who can't sign in. **Updates:** `do
 `docker compose up -d`. **Backups:** see [below](#backup-and-restore). **Disk space:** a song takes roughly 30 to 60 MB per minute. Kept
 songs stay, so plan for up to `MAX_KEPT` songs per user. Uploads are refused when
 less than 5 GB is left.
+
+### The website on a server, the engine on your PC
+
+A small server without a GPU runs the website, and your PC at home separates the songs.
+The server needs about 1 GB of memory, and disk space for the songs. While the PC is off,
+everything that is ready can still be played. New songs wait until it is back, and one
+that was interrupted starts again.
+
+Songs and the engine's token travel between the two, so connect them with a VPN such as
+[Tailscale](https://tailscale.com) or [WireGuard](https://www.wireguard.com). Then no
+port has to be open at home.
+
+**On the PC**, install Docker and a current driver for the GPU: Docker Desktop with WSL 2
+on Windows, or Docker with the NVIDIA Container Toolkit on Linux. Download *Source code*
+from the [releases page](https://github.com/pcmerc/extractor-tractor/releases), unpack
+it, and open a terminal in that folder. For an NVIDIA GPU:
+
+```bash
+docker compose -f compose.engine.yaml -f compose.gpu.yaml up -d
+```
+
+This downloads about 4 GB. For AMD or Intel on Linux, use `compose.amd.yaml` or
+`compose.intel.yaml` instead, with `RENDER_GROUP` as in `.env.example`; without a second
+file, the processor does the work. See whether *separating on* names your GPU:
+
+```bash
+docker compose -f compose.engine.yaml -f compose.gpu.yaml exec engine extractor-tractor doctor
+```
+
+Save the engine's token in a file, which you need on the server:
+
+```bash
+docker compose -f compose.engine.yaml cp engine:/token/engine engine-token
+```
+
+Only the PC itself can reach the engine so far. Let Tailscale pass it on to your other
+machines, also after a restart:
+
+```bash
+tailscale serve --bg --tcp 9443 tcp://localhost:9443
+```
+
+With another VPN, set `ENGINE_LISTEN` to the PC's address in it, in a file `.env` in that
+folder, and run the first command again. Docker Desktop should start when you sign in, and
+the PC shouldn't go to sleep.
+
+**On the server**, start as [above](#on-the-internet), with `DOMAIN` in `.env`. Add these
+lines, with the PC's address in the VPN, which `tailscale ip -4` shows there:
+
+```
+COMPOSE_FILE=compose.yaml:compose.remote.yaml
+ENGINE_URL=http://100.64.0.7:9443
+ENGINE_INSECURE=true
+```
+
+`ENGINE_INSECURE=true` allows `http`, because the VPN encrypts the connection. Never use
+it without one. Copy the token file to the server, put it where only the web application
+can read it, and delete the copies:
+
+```bash
+sudo install -D -o 65532 -m 400 engine-token secrets/engine-token
+```
+
+```bash
+docker compose up -d
+```
+
+If `docker compose logs web` says that the engine is not ready, the server can't reach the
+PC, or the token is wrong.
+
+- **Speed:** the PC sends back 30 to 60 MB per minute of music, so songs also take as long
+  as your upload at home needs for that.
+- **Updates:** update both, so that they have the same version: on the PC, the first
+  command with `pull` instead of `up -d`, and then the first command.
+- **Practice coach:** its model can run on the PC too, for example with Ollama. Pass on its
+  port in the same way: `tailscale serve --bg --tcp 11434 tcp://localhost:11434`. Then set
+  `COACH=openai`, `COACH_URL=http://100.64.0.7:11434/v1`, `COACH_MODEL` and
+  `COACH_INSECURE=true`. Ollama asks for no password, so everybody in your VPN can use it.
+
+This has been tested with both parts on Linux and without a GPU. Please report how it goes
+on Windows.
 
 ### Backup and restore
 

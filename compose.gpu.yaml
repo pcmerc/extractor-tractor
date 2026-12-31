@@ -1,5 +1,6 @@
 # Adds an NVIDIA GPU to the engine. Needs the NVIDIA Container Toolkit.
 # In .env: COMPOSE_FILE=compose.yaml:compose.gpu.yaml
+# On a PC that only runs the engine, use it with compose.engine.yaml.
 services:
   engine:
     image: ghcr.io/pcmerc/extractor-tractor-engine:${VERSION:-latest}-cuda

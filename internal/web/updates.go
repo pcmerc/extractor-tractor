@@ -132,11 +132,11 @@ func (s *Server) processUpdate(parent context.Context, job store.Job) {
 			slog.Error("song update failed", "job", job.ID, "code", code, "error", err)
 		}
 	}
-	if code == engine.CodeUnreachable || code == engine.CodeBusy {
+	if engine.Passing(code) {
 		if err := s.store.RequeueUpdate(parent, job.ID); err != nil {
 			slog.Error("requeue update", "job", job.ID, "error", err)
 		}
-		pause(parent)
+		s.pause(parent)
 		return
 	}
 	switch err := s.store.FinishUpdate(parent, job.ID, result, code); {
