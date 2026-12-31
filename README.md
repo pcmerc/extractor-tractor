@@ -3,6 +3,10 @@
 Splits a song into separate tracks for vocals, drums, bass, guitar, piano and
 everything else, so that you can mute your own part and play along.
 
+![The player: play button and position, the chords passing by with a line at every beat, guitar diagrams for each chord, and controls for speed, key and tuning](docs/screenshots/player.webp)
+
+![Six tracks with their waveforms, each with mute, solo and volume. The guitar is muted, and the chorus is marked as a loop](docs/screenshots/tracks.webp)
+
 - **Web application** with accounts and a practice player: mute, solo and volume
   for each track, 50 to 150% speed without changing pitch, key changes, named
   sections to loop on beats or whole bars, a speed trainer, a metronome that follows the band,
@@ -34,6 +38,10 @@ model that runs on your own hardware. So does [Beat This!](https://github.com/CP
 which finds the bars. Recordings are never sent to anyone else,
 with one exception that is off by default and that each user has to start: sending a
 guitar track to [Music.AI](#lead-and-rhythm-with-musicai).
+
+Most features below come with a picture. The songs in the pictures were written for them
+and played by a synthesizer. Tracks, chords, keys and bars are what the program found in
+them.
 
 ## Command line
 
@@ -166,9 +174,17 @@ extractor-tractor user add YOUR-NAME
 extractor-tractor serve
 ```
 
-Then open <http://localhost:8080>.
+Then open <http://localhost:8080>. It works on phones and tablets too:
+
+<p>
+<img src="docs/screenshots/phone.webp" width="260" alt="The player on a phone: position, chords, speed and key">
+<img src="docs/screenshots/phone-tracks.webp" width="260" alt="The tracks on a phone, each with mute, solo and volume, and the buttons to save the mix and the tracks">
+<img src="docs/screenshots/stage-phone.webp" width="260" alt="Stage mode on a phone: the chord with its diagram, the next chord, and the bars around it">
+</p>
 
 ### Practising
+
+![The practice tools: the chorus loops at 70% speed, with the speed trainer and the metronome on. Below are saved and suggested sections](docs/screenshots/trainer.webp)
 
 - **Loops:** drag across the tracks to loop a part. It starts and ends on a beat, so
   that it repeats in time; choose *On a bar* for whole [bars](#bars-and-chord-chart), or
@@ -185,6 +201,9 @@ Then open <http://localhost:8080>.
 - **Stage mode** fills the screen with the chord that is played, the next one and when
   it comes, the bars around it, and the section that follows. It works with a foot pedal,
   and the next song of a setlist opens in it as well. Press F or Escape to leave.
+
+  ![Stage mode on a tablet: a large C chord with its diagram, G in 7 beats, the beats of bar 12, eight bars around it, and that the chorus comes in 1 bar](docs/screenshots/stage.webp)
+
 - **Foot pedal:** see [below](#hands-free).
 - **On all your devices:** sections, volumes, speed and the other settings of
   your own songs are stored with the song on the server. For songs that someone
@@ -198,6 +217,8 @@ go back to the start, mark a loop, go to the next section, change the speed, rec
 where beat 1 is, turn stage mode on, or open the next song of a setlist. To mark a loop with one pedal, press it where the loop
 starts, where it ends, and once more to turn it off. The choice is kept on each device.
 Pedals that only send MIDI don't work.
+
+<img src="docs/screenshots/pedal.webp" width="380" alt="The foot pedal settings: a list of actions, four of which have a key">
 
 While you play, and for five minutes after, the screen stays on. Browsers allow that only
 over https or on the same machine, and may refuse it when the battery is low.
@@ -215,6 +236,8 @@ sections and beats for the metronome.
 
 ### Your songs
 
+![The list of songs with length, tempo and key. One is being separated, another is next. Above are the upload field, setlists and search](docs/screenshots/library.webp)
+
 - **Several at once:** choose or drop as many files as you like. They are sent one
   by one, each as soon as there is room in the queue: by default, two songs per
   user can wait or be separated at a time (`serve -max-active`). You can go to
@@ -225,6 +248,9 @@ sections and beats for the metronome.
 - **Setlists** put songs in the order you play them. Each song's page then leads to
   the one before and after it. A song can be in several setlists, and deleting a
   setlist keeps its songs.
+
+  ![A setlist with four songs in order, and how long they take in all](docs/screenshots/setlist.webp)
+
 - **Keeping songs:** songs are deleted after a week, together with their sections,
   settings and corrected chords, and disappear from setlists. *Keep* in the list or
   on the song's page ends that for a song, for up to 10 songs. *Keep them all* does
@@ -237,6 +263,8 @@ same time. It counts you in, starts at the current position, and stops at the en
 of the loop if one is on, or when you press *Stop*. Then press play to hear your
 take together with the band. It has a track of its own with mute, solo and volume,
 goes along when you change speed or key, and is part of *Save this mix*.
+
+![A take of the second chorus on its own track below the band, whose guitar is muted](docs/screenshots/record.webp)
 
 - **Use headphones,** or the microphone picks up the band as well.
 - **Timing:** sound takes a moment to reach your ears and to come back from the
@@ -270,11 +298,15 @@ does the same for `chords.txt`; `bb`, `eb` and `f` are the others.
 instrument and key that you chose above. Click one to see another way to play it. They
 are common fingerings, not necessarily those of the recording.
 
+![A song in B flat, written for a guitar with a capo on fret 3: the chords are G, D, E minor and C, with diagrams](docs/screenshots/capo.webp)
+
 **To correct them,** choose *Correct them* above the chords of your own song and
 click a chord. You can rename it, alone or together with all others of that name,
 move its start by a beat, split it, or give its time to the chord before it. The
 key can be changed there too. Everything is saved at once and also shows for people
 who open the song through a link. *Back to the estimates* removes all corrections.
+
+![Correcting a chord: buttons to rename it, move it by a beat, split it or remove it, and to change the key](docs/screenshots/correct.webp)
 
 They are estimates, so check them by ear. By itself, the program finds only major,
 minor and seventh chords, and gives anything else the nearest of those names. With
@@ -289,6 +321,10 @@ voices get no chords.
 is played; click one to go there. *Print…* puts it on paper, or into a PDF, together with
 the chord diagrams if they are on. On the command line, `chords.txt` has the same chart
 below the list of chords.
+
+![The chord chart of a waltz: four bars per line, headings for intro, verse and chorus, and the current bar highlighted](docs/screenshots/chart.webp)
+
+<p><img src="docs/screenshots/sheet.webp" width="460" alt="The same chart as a printed page, with diagrams for its four chords"></p>
 
 The program estimates where bars begin. If it is wrong, one tap puts it right:
 
@@ -329,6 +365,8 @@ semitone off could be meant either way, so check that the key is what you expect
 With the model `6stem`, the guitar track is split once more, by where it sounds: in
 the middle, or at the sides. Under *Guitar* in the player you choose between the whole
 track and these two, which add up to the whole track.
+
+![The guitar in two parts: a solo in the middle, and the rhythm at the sides, which is muted](docs/screenshots/guitars.webp)
 
 This separates places, not players. Often the lead is in the middle and the rhythm at
 the sides, but not always. In a test with 43 rock songs that have a guitar:
@@ -494,6 +532,8 @@ PC, or the token is wrong.
   port in the same way: `tailscale serve --bg --tcp 11434 tcp://localhost:11434`. Then set
   `COACH=openai`, `COACH_URL=http://100.64.0.7:11434/v1`, `COACH_MODEL` and
   `COACH_INSECURE=true`. Ollama asks for no password, so everybody in your VPN can use it.
+  Choose a model that fits into the GPU's memory beside the engine: with 16 GB, one of
+  about 8 billion parameters, not 70.
 
 This has been tested with both parts on Linux and without a GPU. Please report how it goes
 on Windows.
@@ -545,6 +585,8 @@ Without Docker, it is `extractor-tractor backup FILE` and `extractor-tractor res
 
 Users look after their account under their name at the top of the page.
 
+![The account page with ten recovery codes left, and an authenticator app as a second step](docs/screenshots/account.webp)
+
 - **Recovery codes** are the way back in after a forgotten password, and they need
   nothing from you. Users make ten of them, each works once, and the page reminds
   people who have none.
@@ -574,6 +616,8 @@ see your sections and settings. The link works
 until its owner stops sharing or the song is deleted, so for a song that you keep
 it works until you end it.
 
+<img src="docs/screenshots/share.webp" width="460" alt="The dialog with the link to a song, a button to copy it and one to stop sharing">
+
 By default only people with an account can open links. `SHARING=anyone` in
 `.env` (or `serve -sharing anyone`) drops that condition, and `off` removes the
 feature. Links that exist when you turn it off stop working, until you turn it
@@ -593,6 +637,8 @@ Then *Admin* appears at the top of the page. There you
 - see the accounts, with their number of songs, the space they take and the day of their
   last visit; block or delete them, or make a link to a new password,
 - make invites.
+
+![The admin page: a reported song with what to do about it, the accounts, and invites](docs/screenshots/admin.webp)
 
 Everybody who can open a shared song can report it, with a reason. You can then listen to
 it and leave it alone, end the link for good, delete the song or block its owner. Owners
@@ -617,6 +663,11 @@ Off by default. It answers questions about practising the song on the page. It
 receives the questions, the song's title, length, tempo, key, chords, suggested
 sections and tracks, and the player's settings, never the recording. The page tells users where the answers
 come from.
+
+<img src="docs/screenshots/coach.webp" width="620" alt="The practice coach answers a question about rushing">
+
+This answer comes from Qwen3 4B, a small model that ran on the same computer. Larger ones
+know more, and any of them can be wrong.
 
 With Claude:
 
